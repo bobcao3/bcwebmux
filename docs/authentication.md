@@ -1,7 +1,7 @@
 # Authentication
 
-The browser surface is closed as soon as one authentication factor is enrolled,
-and it works at every address the server answers on.
+With authentication enabled, the terminal requires a signed-in session at every
+configured origin. Enroll the first factor from the host to enable sign-in.
 
 - **Authenticator app (baseline).** A TOTP secret is enrolled from the host and
   turned into six-digit codes by Google Authenticator, 1Password, Aegis, or any
@@ -80,7 +80,7 @@ bcwebmux-server auth remove --all         # drop every factor
 
 Removing the last factor deletes the session signing key with it, so every
 issued session dies at once, and the running service re-reads the file within a
-second — no restart. Deleting the state file does the same thing.
+second. Deleting the state file also locks the terminal until a factor is enrolled.
 
 Removing the app, or rotating its secret with `--rotate`, revokes every session
 and step-up the app signed in, even when a security key keeps the service
@@ -158,9 +158,13 @@ address the server answers on, because the browser scopes each cookie to the
 host that issued it; a key session is additionally bound to the relying party it
 was issued for.
 
+Open WebSockets recheck the cookie used for their handshake every second. An expired
+cookie or revoked factor closes the connection. A client can reconnect with a
+current cookie.
+
 ## Guards and endpoints
 
-With at least one factor enrolled, every origin requires a session:
+With authentication enabled, protected routes require a session even before enrollment.
 
 | Request        | Unauthenticated result                 |
 | -------------- | -------------------------------------- |

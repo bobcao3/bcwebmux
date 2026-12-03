@@ -160,9 +160,8 @@ func (s *Server) serveAuthStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	totp, keys := s.auth.factors()
 	status["totp"] = totp
-	status["required"] = totp || keys > 0
-	// An unknown or unusable origin only rules out the security key path; the
-	// authenticator app works at every address the server answers on.
+	status["required"] = true
+	// IP-literal origins can use the authenticator app even when WebAuthn is unavailable.
 	scope, known := s.authScopeFor(r)
 	scoped := 0
 	if known {
@@ -178,18 +177,16 @@ func (s *Server) serveAuthStatus(w http.ResponseWriter, r *http.Request) {
 	_, authenticated := s.sessionFor(r, scope)
 	switch {
 	case !totp && keys == 0:
-		// Nothing is enrolled, so the application is open by design and the
-		// login page sends the browser straight back to it.
-		status["authenticated"] = true
 		status["reason"] = "no authenticator app or security key is enrolled; run bcwebmux-server auth totp"
 	case authenticated:
 		status["authenticated"] = true
+	case !known:
+		status["reason"] = "this address is not a configured origin"
+		status["totp"] = false
 	case totp:
-		// The code form is the answer here, whatever the origin is.
+		// The code form works at every configured origin.
 	case scope.problem != "":
 		status["reason"] = scope.problem
-	case !known:
-		status["reason"] = "this address is not a configured origin, so only the authenticator app can sign in here"
 	case scoped == 0:
 		status["reason"] = "no security key is enrolled for this origin; sign in with the authenticator app and add one in Settings → SECURITY"
 	}
@@ -204,7 +201,7 @@ type authSession struct {
 // An authenticator-app session works at every address, including IP literals;
 // a security key session is bound to the relying party it was issued for.
 func (s *Server) sessionFor(r *http.Request, scope authScope) (authSession, bool) {
-	if s.auth == nil {
+	if s.auth == nil || scope.origin == "" {
 		return authSession{}, false
 	}
 	cookie, err := r.Cookie(authSessionCookie)
@@ -274,10 +271,6 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) bool {
 	if s.auth == nil {
 		return true
 	}
-	totp, keys := s.auth.factors()
-	if !totp && keys == 0 {
-		return true
-	}
 	scope, _ := s.authScopeFor(r)
 	if _, ok := s.sessionFor(r, scope); ok {
 		s.renewSession(w, r, scope)
@@ -314,7 +307,7 @@ func (s *Server) renewSession(w http.ResponseWriter, r *http.Request, scope auth
 	if s.auth.now().Unix()-token.Issued < int64((s.auth.ttl / 2).Seconds()) {
 		return
 	}
-	value, lifetime, err := s.auth.renewToken(token)
+	value, lifetime, err := s.auth.renewToken(cookie.Value)
 	if err != nil {
 		// At the absolute lifetime the current cookie runs out on its own and
 		// the next request after that lands on the login page.
@@ -423,12 +416,8 @@ func (s *Server) serveTOTPVerify(w http.ResponseWriter, r *http.Request) {
 	if !readAuthJSON(w, r, &request) {
 		return
 	}
-	if !s.verifyTOTPCode(w, r, request.Code) {
-		return
-	}
-	value, err := s.auth.issueTOTPToken()
-	if err != nil {
-		s.authInternal(w, "issue session", err)
+	value, ok := s.verifyTOTPCode(w, r, authTokenSession, request.Code)
+	if !ok {
 		return
 	}
 	scope, _ := s.authScopeFor(r)
@@ -441,36 +430,37 @@ func (s *Server) serveTOTPVerify(w http.ResponseWriter, r *http.Request) {
 // verifyTOTPCode consumes one code through the shared limiter and writes the
 // refusal itself, so sign-in and step-up cannot disagree about what a rejected
 // code means or how long the next attempt must wait.
-func (s *Server) verifyTOTPCode(w http.ResponseWriter, r *http.Request, code string) bool {
+func (s *Server) verifyTOTPCode(w http.ResponseWriter, r *http.Request, kind, code string) (string, bool) {
 	now := s.auth.now()
-	switch outcome := s.auth.verifyTOTP(code, now); outcome {
+	value, outcome := s.auth.verifyTOTP(kind, code, now)
+	switch outcome {
 	case totpAccepted:
-		return true
+		return value, true
 	case totpLocked:
 		remaining := s.auth.totpLockRemaining(now)
 		seconds := int(remaining.Seconds()) + 1
 		w.Header().Set("Retry-After", fmt.Sprint(seconds))
 		writeJSONError(w, http.StatusTooManyRequests, "rate_limited",
 			fmt.Sprintf("too many rejected codes; try again in %ds", seconds))
-		return false
+		return "", false
 	case totpUnenrolled:
 		writeJSONError(w, http.StatusConflict, "not_enrolled",
 			"no authenticator app is enrolled; run bcwebmux-server auth totp on the host")
-		return false
+		return "", false
 	case totpReplayed:
 		// A correct code for an already accepted step is either a replayed
 		// code or a clock that has not advanced. Neither may sign in.
 		s.logger.Warn("totp code replayed", "origin", r.Header.Get("Origin"), "remote", r.RemoteAddr)
 		writeJSONError(w, http.StatusUnauthorized, "code_reused",
 			"that code was already used; wait for the next one")
-		return false
+		return "", false
 	case totpBroken:
 		s.authInternal(w, "verify totp code", errors.New("totp verification failed"))
-		return false
+		return "", false
 	default:
 		s.logger.Warn("totp code rejected", "origin", r.Header.Get("Origin"), "remote", r.RemoteAddr)
 		writeJSONError(w, http.StatusUnauthorized, "invalid_code", "that code is not valid")
-		return false
+		return "", false
 	}
 }
 
@@ -569,12 +559,8 @@ func (s *Server) serveStepUpTOTP(w http.ResponseWriter, r *http.Request) {
 	if !readAuthJSON(w, r, &request) {
 		return
 	}
-	if !s.verifyTOTPCode(w, r, request.Code) {
-		return
-	}
-	value, err := s.auth.issueTOTPStepUpToken()
-	if err != nil {
-		s.authInternal(w, "issue step-up token", err)
+	value, ok := s.verifyTOTPCode(w, r, authTokenStepUp, request.Code)
+	if !ok {
 		return
 	}
 	http.SetCookie(w, authCookie(authStepUpCookie, value, authStepUpTTL, scope.secure))
@@ -685,17 +671,6 @@ func (s *Server) serveCredentialList(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
-		return
-	}
-	if totp, keys := s.auth.factors(); !totp && keys == 0 {
-		// Nothing is enrolled, so the application is open and no session can
-		// exist; answering 401 would bounce Settings through /login and back.
-		scope, ok := s.authScopeFor(r)
-		if !ok {
-			writeJSONError(w, http.StatusForbidden, "unknown_origin", "this address is not a configured origin")
-			return
-		}
-		writeAuthJSON(w, map[string]any{"rpId": scope.rpID, "enrolled": 0, "credentials": []any{}, "stepUp": false})
 		return
 	}
 	scope, ok := s.authSessionReady(w, r)
@@ -878,7 +853,7 @@ func readAuthBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 		writeJSONError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body is too large")
 		return nil, false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, authMaxBodyBytes))
+	body, err := io.ReadAll(limitBody(w, r, authMaxBodyBytes))
 	if err != nil {
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {

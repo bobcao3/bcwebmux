@@ -80,7 +80,7 @@ try {
   const stylePath = path.join(webRoot, "style.css");
   const originalStyle = await readFile(stylePath, "utf8");
   const marker = `bcwebmux-hot-reload-${Date.now()}-${Math.random()}`;
-  const cacheControl = "public, no-cache, must-revalidate";
+  const cacheControl = "private, no-cache, must-revalidate";
   const validEtag = /^"[0-9a-f]{64}"$/;
   try {
     const originalResponse = await fetch(`http://127.0.0.1:${serverPort}/style.css?hot-reload=1`);

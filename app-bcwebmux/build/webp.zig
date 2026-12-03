@@ -119,6 +119,7 @@ const x86_variants = [_]Variant{
         "src/dsp/yuv_sse41.c",
     } },
     .{ .flags = &.{"-mavx2"}, .sources = &.{
+        "sharpyuv/sharpyuv_avx2.c",
         "src/dsp/lossless_avx2.c",
         "src/dsp/lossless_enc_avx2.c",
     } },

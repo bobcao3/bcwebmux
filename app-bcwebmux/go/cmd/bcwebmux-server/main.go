@@ -21,7 +21,11 @@ import (
 var embeddedAssets embed.FS
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	level := slog.LevelInfo
+	if os.Getenv("BCWEBMUX_DEBUG") == "1" {
+		level = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(logger)
 	// Report the program by name, never by the path it was launched from.
 	name := filepath.Base(os.Args[0])

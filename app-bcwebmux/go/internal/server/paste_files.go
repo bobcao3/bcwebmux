@@ -70,7 +70,7 @@ func (s *Server) servePasteFile(w http.ResponseWriter, r *http.Request) {
 			os.Remove(path)
 		}
 	}()
-	r.Body = http.MaxBytesReader(w, r.Body, maxPasteFileBytes)
+	r.Body = limitBody(w, r, maxPasteFileBytes)
 	n, err := io.Copy(file, r.Body)
 	if err != nil {
 		var limit *http.MaxBytesError

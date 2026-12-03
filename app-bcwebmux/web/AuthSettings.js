@@ -32,8 +32,7 @@ export function initializeAuthSettings() {
   const codeForm = document.querySelector("#auth-stepup-form");
   const codeInput = document.querySelector("#auth-stepup-code");
   let busy = false;
-  // With nothing enrolled the server is open and nothing can step up, so key
-  // enrollment waits for an authenticator app enrolled on the host.
+  // Key enrollment requires an available factor for step-up.
   let nothingEnrolled = false;
   // armedId tracks the credential awaiting a CONFIRM click by id, so the
   // armed state survives list re-renders (a refresh no longer strands it on

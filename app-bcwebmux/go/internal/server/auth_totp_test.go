@@ -60,11 +60,15 @@ func TestTOTPVerifySkewReplayAndLockout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome := manager.verifyTOTP(current, now); outcome != totpAccepted {
+	verify := func(code string, now time.Time) totpOutcome {
+		_, outcome := manager.verifyTOTP(authTokenSession, code, now)
+		return outcome
+	}
+	if outcome := verify(current, now); outcome != totpAccepted {
 		t.Fatalf("current code outcome = %v", outcome)
 	}
 	// The accepted step is consumed, so the same code cannot be replayed.
-	if outcome := manager.verifyTOTP(current, now.Add(5*time.Second)); outcome != totpReplayed {
+	if outcome := verify(current, now.Add(5*time.Second)); outcome != totpReplayed {
 		t.Fatalf("replayed code outcome = %v", outcome)
 	}
 	// A code from the previous step is accepted while it is still in the skew
@@ -73,7 +77,7 @@ func TestTOTPVerifySkewReplayAndLockout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome := manager.verifyTOTP(previous, now.Add(30*time.Second)); outcome != totpAccepted {
+	if outcome := verify(previous, now.Add(30*time.Second)); outcome != totpAccepted {
 		t.Fatalf("next step outcome = %v", outcome)
 	}
 	// Stale codes and malformed entries are rejected.
@@ -81,10 +85,10 @@ func TestTOTPVerifySkewReplayAndLockout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome := manager.verifyTOTP(stale, now.Add(time.Minute)); outcome != totpRejected {
+	if outcome := verify(stale, now.Add(time.Minute)); outcome != totpRejected {
 		t.Fatalf("stale code outcome = %v", outcome)
 	}
-	if outcome := manager.verifyTOTP("12345", now); outcome != totpRejected {
+	if outcome := verify("12345", now); outcome != totpRejected {
 		t.Fatalf("short code outcome = %v", outcome)
 	}
 
@@ -92,7 +96,7 @@ func TestTOTPVerifySkewReplayAndLockout(t *testing.T) {
 	// expires, and a later attempt is allowed again.
 	rejected, locked := 0, 0
 	for index := 0; index < totpFailuresBeforeLockout+2; index++ {
-		switch manager.verifyTOTP("000000", now) {
+		switch verify("000000", now) {
 		case totpRejected:
 			rejected++
 		case totpLocked:
@@ -111,7 +115,7 @@ func TestTOTPVerifySkewReplayAndLockout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome := manager.verifyTOTP(lockedCode, lockedAt); outcome != totpLocked {
+	if outcome := verify(lockedCode, lockedAt); outcome != totpLocked {
 		t.Fatalf("locked outcome = %v", outcome)
 	}
 	// Once the backoff expires the next code from the app works again.
@@ -120,7 +124,7 @@ func TestTOTPVerifySkewReplayAndLockout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome := manager.verifyTOTP(expiredCode, expired); outcome != totpAccepted {
+	if outcome := verify(expiredCode, expired); outcome != totpAccepted {
 		t.Fatalf("outcome after lockout expiry = %v", outcome)
 	}
 }
@@ -235,12 +239,12 @@ func TestTOTPLoginWorksAtAnIPLiteralOrigin(t *testing.T) {
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("session after factor removal = %d (%s)", response.StatusCode, body)
 	}
-	// With every factor gone the application is open again by design.
+	// Removing the last factor keeps the application locked.
 	if _, err := serving.auth.removeAll(); err != nil {
 		t.Fatal(err)
 	}
 	response, body = serving.do(t, http.MethodGet, "/api/server", nil, nil)
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("reset application = %d (%s)", response.StatusCode, body)
 	}
 }
@@ -369,11 +373,11 @@ func TestTOTPRemovalRevokesItsSessionsAcrossReenrollment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := manager.issueTOTPToken()
+	session, err := manager.issueToken(authTokenSession, authFactorTOTP, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stepUp, err := manager.issueTOTPStepUpToken()
+	stepUp, err := manager.issueToken(authTokenStepUp, authFactorTOTP, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +402,7 @@ func TestTOTPRemovalRevokesItsSessionsAcrossReenrollment(t *testing.T) {
 		t.Fatal("security key session was revoked by an app change")
 	}
 	// Rotating the secret in place revokes the old secret's sessions as well.
-	current, err := manager.issueTOTPToken()
+	current, err := manager.issueToken(authTokenSession, authFactorTOTP, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +414,7 @@ func TestTOTPRemovalRevokesItsSessionsAcrossReenrollment(t *testing.T) {
 	if _, ok := manager.verifyToken(authTokenSession, current); ok {
 		t.Fatal("app session survived a secret rotation")
 	}
-	after, err := manager.issueTOTPToken()
+	after, err := manager.issueToken(authTokenSession, authFactorTOTP, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,5 +427,34 @@ func TestTOTPRemovalRevokesItsSessionsAcrossReenrollment(t *testing.T) {
 	}
 	if state.TOTPGeneration != 2 {
 		t.Fatalf("app generation = %d, want 2", state.TOTPGeneration)
+	}
+}
+
+func TestExternalRotationInvalidatesCachedTOTP(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "auth.json")
+	now := time.Now()
+	old := bootstrapTOTP(t, file, now)
+	manager, err := newAuthManager(file, time.Hour, nil, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Freeze the refresh clock. The host CLI changes the state during the
+	// interval when the server still has the old factor cached.
+	clock := manager.checkedAt
+	manager.now = func() time.Time { return clock }
+	token, err := manager.issueToken(authTokenSession, authFactorTOTP, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrapTOTP(t, file, now)
+	code, err := totpCode(old, now.Unix()/int64(old.Period))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, outcome := manager.verifyTOTP(authTokenSession, code, now); outcome != totpRejected || value != "" {
+		t.Fatalf("old factor issued a session after rotation, outcome %v", outcome)
+	}
+	if _, _, err := manager.renewToken(token); err == nil {
+		t.Fatal("renewed revoked session")
 	}
 }

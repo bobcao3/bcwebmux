@@ -10,6 +10,6 @@
     "format:check": "prettier --check \"**/*.{js,mjs,cjs,ts,tsx,md}\""
   },
   "devDependencies": {
-    "prettier": "^3.9.9"
+    "prettier": "^3.10.2"
   }
 }

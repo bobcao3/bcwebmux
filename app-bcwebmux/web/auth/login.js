@@ -141,7 +141,7 @@ async function initialize() {
     location.replace("/");
     return;
   }
-  const keyUsable = supported() && !!session.rpId;
+  const keyUsable = supported() && !!session.rpId && (session.totp || session.enrolled > 0);
   form.hidden = !session.totp;
   keyButton.hidden = !keyUsable;
 

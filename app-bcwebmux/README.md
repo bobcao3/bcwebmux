@@ -8,7 +8,7 @@ from snapshots.
 ## Build and run
 
 First run: [repository quickstart](../README.md#run-it). Building needs Linux,
-Zig 0.17.0, and Node/npm plus network access; the build embeds the web UI, and
+Zig 0.17.1, and Node/npm plus network access; the build embeds the web UI, and
 any browser with WebGPU or WebGL2 uses it.
 
 Before exposing the terminal remotely or reaching it from a phone, configure
@@ -59,8 +59,8 @@ file is authoritative.
 Enroll from the server machine: scan the QR code and enter the shown code; the
 service keeps running. Once a factor is enrolled, all browser addresses require
 sign-in. TOTP works at IP literals; security keys need a hostname or trusted
-localhost origin (Settings → SECURITY). Removing the last factor reopens the
-service, so stop it or restrict access first. Use `--auth=false` only behind an
+localhost origin (Settings → SECURITY). Removing the last factor locks the
+terminal until you enroll again on the host. Use `--auth=false` only behind an
 authenticated forwarder or for isolated tests/recovery
 ([authentication guide](../docs/authentication.md)).
 
@@ -105,6 +105,27 @@ server keeps reports for reconnecting clients. Kitty images reach browsers
 re-encoded as WebP; the daemon's `--webp-quality` tunes optional transcoding
 while resolution clamping remains active
 ([Kitty graphics](../docs/kitty-graphics.md#webp-transcoding)).
+
+## Access logs
+
+The frontend writes one JSON `http access` record to stderr when it commits
+response headers, including WebSocket upgrades and denied requests. With the
+user service, read them with:
+
+```sh
+journalctl --user -u bcwebmux.service -o cat --grep '"msg":"http access"'
+```
+
+Each record includes the socket peer, configured origin corresponding to Host,
+method, route, HTTP version, status and milliseconds to response headers. A zero
+status records a handler that aborted before sending headers. Routes
+group session IDs and unknown paths. Query strings, cookies, bodies and terminal
+contents are omitted. For a loopback peer, `reported_cf_ip` records a valid
+`CF-Connecting-IP` header when present. Local callers can supply this header.
+Use Cloudflare edge records to verify attribution. Requests rejected at the edge
+or during TLS negotiation never reach the HTTP handler.
+
+Set `BCWEBMUX_DEBUG=1` for per-frame transport diagnostics.
 
 ## Development
 

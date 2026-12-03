@@ -22,6 +22,7 @@ static void *bc_memcpy(void *dest, const void *source, size_t size) {
 #define KB_TEXT_SHAPE_NO_CRT
 #define KBTS_MEMSET bc_memset
 #define KBTS_MEMCPY bc_memcpy
+#define KBTS_MEMMOVE __builtin_memmove
 #define KBTS_MALLOC(data, size) bc_font_alloc(size)
 #define KBTS_FREE(data, pointer) bc_font_free(pointer)
 #define KB_TEXT_SHAPE_IMPLEMENTATION
@@ -41,5 +42,8 @@ static void *bc_memcpy(void *dest, const void *source, size_t size) {
 #define STBTT_strlen(value) __builtin_strlen(value)
 #define STBTT_memcpy bc_memcpy
 #define STBTT_memset bc_memset
+// stbtt_GetFontNameDefault also calls memcpy directly in freestanding builds.
+#define memcpy bc_memcpy
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
+#undef memcpy

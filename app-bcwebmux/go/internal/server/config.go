@@ -59,9 +59,8 @@ type Config struct {
 	FileServiceURL    string
 	FileServicePrefix string
 	MetadataFile      string
-	// AuthEnabled keeps the browser surface behind a FIDO2 login whenever
-	// credentials are enrolled. AuthFile holds those credentials; whether a
-	// factor is enrolled, not this flag, decides if a login is required.
+	// AuthEnabled requires a signed-in session, including during initial setup.
+	// AuthFile holds the enrolled factors and session signing key.
 	AuthEnabled    bool
 	AuthFile       string
 	AuthSessionTTL time.Duration
@@ -93,7 +92,7 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 	flags.StringVar(&cfg.Term, "term", cfg.Term, "TERM for session shells")
 	flags.BoolVar(&cfg.KittyGraphics, "kitty-graphics", cfg.KittyGraphics, "advertise Kitty graphics to session shells")
 	flags.IntVar(&cfg.WebPQuality, "webp-quality", cfg.WebPQuality, "optionally re-encode Kitty images as WebP, lossy at this quality (1-100); 0 disables optional transcoding while resolution clamping remains active")
-	flags.BoolVar(&cfg.AuthEnabled, "auth", cfg.AuthEnabled, "require a FIDO2 security key login once credentials are enrolled")
+	flags.BoolVar(&cfg.AuthEnabled, "auth", cfg.AuthEnabled, "require sign-in with an enrolled authenticator app or security key")
 	flags.BoolVar(&cfg.AllowAnyOrigin, "allow-any-origin", false, "disable Origin checks (requires --auth=false; only behind an authenticated forwarder)")
 	flags.StringVar(&cfg.AuthFile, "auth-file", "", "FIDO2 authentication state file")
 	flags.StringVar(&cfg.MetadataFile, "metadata-file", "", "session metadata state file")
@@ -485,7 +484,7 @@ func Usage(program string) string {
 		"  --tls-cert FILE              TLS certificate\n"+
 		"  --tls-key FILE               TLS key\n"+
 		"  --http3                      serve HTTPS over HTTP/3 too (requires TLS)\n"+
-		"  --auth[=false]               require a sign-in once a factor is enrolled\n"+
+		"  --auth[=false]               require a sign-in with an enrolled factor\n"+
 		"                               (default: true)\n"+
 		"  --auth-file FILE             authentication state file\n"+
 		"                               (default: $XDG_STATE_HOME/bcwebmux/auth.json)\n"+

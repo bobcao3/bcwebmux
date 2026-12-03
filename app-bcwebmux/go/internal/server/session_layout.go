@@ -241,7 +241,7 @@ func (s *Server) serveSessionLayout(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "forbidden", "same-origin request required")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBytes))
+	body, err := io.ReadAll(limitBody(w, r, MaxRequestBytes))
 	if err != nil {
 		writeJSONError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body is too large")
 		return

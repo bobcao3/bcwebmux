@@ -9,6 +9,6 @@
     "@fontsource/noto-color-emoji": "5.3.2"
   },
   "devDependencies": {
-    "sharp": "0.35.3"
+    "sharp": "0.35.6"
   }
 }

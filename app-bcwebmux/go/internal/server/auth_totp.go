@@ -121,7 +121,7 @@ func totpCode(factor authTOTP, step int64) (string, error) {
 
 // verifyTOTP is the only door a code gets in through, and it consumes the time
 // step under the file lock, so a replay loses even against a second server.
-func (m *authManager) verifyTOTP(code string, now time.Time) totpOutcome {
+func (m *authManager) verifyTOTP(kind, code string, now time.Time) (string, totpOutcome) {
 	trimmed := strings.Map(func(r rune) rune {
 		if r == ' ' || r == '-' {
 			return -1
@@ -131,26 +131,27 @@ func (m *authManager) verifyTOTP(code string, now time.Time) totpOutcome {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reloadLocked(false)
 	factor := m.state.TOTP
 	if factor == nil {
-		return totpUnenrolled
+		return "", totpUnenrolled
 	}
 	if now.Before(m.totpLockedUntil) {
-		return totpLocked
+		return "", totpLocked
 	}
 	if !m.totpLastFailure.IsZero() && now.Sub(m.totpLastFailure) > totpFailureWindow {
 		m.totpFailures = 0
 	}
 	if len(trimmed) != factor.Digits {
 		m.recordTOTPFailure(now)
-		return totpRejected
+		return "", totpRejected
 	}
 	step := now.Unix() / int64(factor.Period)
 	matched := int64(-1)
 	for delta := int64(-totpSkewSteps); delta <= totpSkewSteps; delta++ {
 		expected, err := totpCode(*factor, step+delta)
 		if err != nil {
-			return totpBroken
+			return "", totpBroken
 		}
 		if subtle.ConstantTimeCompare([]byte(expected), []byte(trimmed)) == 1 {
 			matched = step + delta
@@ -159,15 +160,18 @@ func (m *authManager) verifyTOTP(code string, now time.Time) totpOutcome {
 	}
 	if matched < 0 {
 		m.recordTOTPFailure(now)
-		return totpRejected
+		return "", totpRejected
 	}
 	if matched <= factor.LastStep {
 		// A correct code for an already accepted step: either a retry from a
 		// clock that has not advanced, or a replay. Never accept it.
-		return totpReplayed
+		return "", totpReplayed
 	}
+	outcome := totpAccepted
 	err := m.updateLocked(func(state *authState) (bool, error) {
-		if state.TOTP == nil {
+		// The CLI may have rotated the factor since we checked the code.
+		if state.TOTP == nil || state.TOTPGeneration != m.state.TOTPGeneration || !hmac.Equal(state.TOTP.Secret, factor.Secret) {
+			outcome = totpRejected
 			return false, nil
 		}
 		if matched <= state.TOTP.LastStep {
@@ -178,13 +182,20 @@ func (m *authManager) verifyTOTP(code string, now time.Time) totpOutcome {
 		return true, nil
 	})
 	if errors.Is(err, errTOTPReplayed) {
-		return totpReplayed
+		return "", totpReplayed
 	}
 	if err != nil {
-		return totpBroken
+		return "", totpBroken
+	}
+	if outcome != totpAccepted {
+		return "", outcome
 	}
 	m.totpFailures, m.totpLockedUntil, m.totpLastFailure = 0, time.Time{}, time.Time{}
-	return totpAccepted
+	value, _, err := m.signTokenLocked(kind, authFactorTOTP, "", nil, 0)
+	if err != nil {
+		return "", totpBroken
+	}
+	return value, totpAccepted
 }
 
 var errTOTPReplayed = errors.New("time step already used")

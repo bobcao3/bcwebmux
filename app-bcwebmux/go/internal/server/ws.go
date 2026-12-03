@@ -57,6 +57,7 @@ type socketConn struct {
 	ws               socketNetwork
 	native           native.Socket
 	open             func() (native.Socket, error)
+	authorized       func() bool
 	profile          socketProfile
 	in, out          *socketMailbox
 	observations     chan probeObservation
@@ -106,6 +107,13 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 	id := s.nextConn.Add(1)
 	logger := s.logger.With("component", "websocket", "connection_id", id)
 	state := &socketConn{id: id, logger: logger, remote: r.RemoteAddr, created: time.Now(), ws: conn, open: s.engine.OpenSocket, closed: make(chan struct{})}
+	if s.auth != nil {
+		scope, _ := s.authScopeFor(r)
+		state.authorized = func() bool {
+			_, ok := s.sessionFor(r, scope)
+			return ok
+		}
+	}
 	logger.Info("websocket accepted", "remote", r.RemoteAddr, "user_agent", r.UserAgent(), "origin", r.Header.Get("Origin"))
 	s.mu.Lock()
 	if s.closing {
@@ -192,10 +200,21 @@ func (c *socketConn) run(ctx context.Context) {
 		c.in.discard()
 		c.out.discard()
 	}()
+	var recheck <-chan time.Time
+	if c.authorized != nil {
+		authTicker := time.NewTicker(authRefreshInterval)
+		defer authTicker.Stop()
+		recheck = authTicker.C
+	}
 	ticker := time.NewTicker(websocketTick)
 	defer ticker.Stop()
 	for {
 		select {
+		case <-recheck:
+			if !c.authorized() {
+				c.retire("authentication-expired")
+				return
+			}
 		case <-ctx.Done():
 			c.retire("request-canceled")
 			return

@@ -68,7 +68,7 @@ try {
   const font = await fetch(`${base}/fonts/JetBrainsMonoNerdFontMono-Regular.ttf`);
   assert.equal(font.status, 200);
   assert.match(font.headers.get("content-type") || "", /^font\/ttf(?:;|$)/);
-  assert.equal(font.headers.get("cache-control"), "public, no-cache, must-revalidate");
+  assert.equal(font.headers.get("cache-control"), "private, no-cache, must-revalidate");
   assert.match(font.headers.get("etag") || "", /^"[0-9a-f]{64}"$/);
   assert.ok((await font.arrayBuffer()).byteLength > 2 * 1024 * 1024);
   const dialogs = await fetch(`${base}/dialogs.css`);

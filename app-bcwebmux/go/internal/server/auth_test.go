@@ -695,22 +695,28 @@ func TestAuthSessionsAreSignedAndScoped(t *testing.T) {
 	}
 }
 
-func TestAuthCredentialListIsOpenWhileNothingIsEnrolled(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "auth.json")
-	serving := startAuthServer(t, func(cfg *Config) { cfg.AuthFile = file })
+func TestAuthRequiresEnrollment(t *testing.T) {
+	serving := startAuthServer(t, nil)
+	for _, path := range []string{"/auth/credentials", "/api/server", "/api/sessions", "/ws"} {
+		response, _ := serving.do(t, http.MethodGet, path, nil, nil)
+		if response.StatusCode != http.StatusUnauthorized {
+			t.Errorf("GET %s status = %d", path, response.StatusCode)
+		}
+	}
+	response, body := serving.do(t, http.MethodGet, "/auth/session", nil, nil)
+	var status map[string]any
+	if response.StatusCode != http.StatusOK || json.Unmarshal(body, &status) != nil || status["required"] != true || status["authenticated"] != false {
+		t.Fatalf("unenrolled auth status = %d (%s)", response.StatusCode, body)
+	}
+}
 
-	// The application is open, so Settings must get an empty listing rather
-	// than a 401 that sends it through /login and straight back.
-	response, body := serving.do(t, http.MethodGet, "/auth/credentials", nil, nil)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("open credential list = %d (%s)", response.StatusCode, body)
-	}
-	var listing map[string]any
-	if err := json.Unmarshal(body, &listing); err != nil {
-		t.Fatalf("credential list: %v (%s)", err, body)
-	}
-	if credentials, ok := listing["credentials"].([]any); !ok || len(credentials) != 0 || listing["enrolled"] != float64(0) || listing["totp"] != nil {
-		t.Fatalf("open credential list = %v", listing)
+func TestAuthMutationsRequireTheRequestHostOrigin(t *testing.T) {
+	s := startAuthServer(t, func(cfg *Config) {
+		cfg.Origins = []string{cfg.Origin, "https://terminal.example"}
+	})
+	response, _ := s.do(t, http.MethodPost, "/auth/login/begin", nil, map[string]string{"Origin": "https://terminal.example"})
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("mismatched origin/Host status %d", response.StatusCode)
 	}
 }
 
@@ -968,10 +974,10 @@ func TestAuthStateFileReloadsWhileServing(t *testing.T) {
 	directory := t.TempDir()
 	file := filepath.Join(directory, "auth.json")
 	serving := startAuthServer(t, func(cfg *Config) { cfg.AuthFile = file })
-	// Nothing enrolled: the application stays open.
+	// Enrolling the first factor requires host access.
 	response, body := serving.do(t, http.MethodGet, "/", nil, nil)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("open mode page = %d (%s)", response.StatusCode, body)
+	if response.StatusCode != http.StatusFound {
+		t.Fatalf("unenrolled page = %d (%s)", response.StatusCode, body)
 	}
 	authenticator := newTestAuthenticator(t)
 	manager, err := newAuthManager(file, time.Hour, []string{serving.origin}, discardLogger())
@@ -979,30 +985,29 @@ func TestAuthStateFileReloadsWhileServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	enrollRecord(t, manager, authenticator, "cli key")
-	// The running server picks up the enrollment without a restart.
+	// Wait until the external enrollment has actually been observed.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		response, body = serving.do(t, http.MethodGet, "/api/server", nil, nil)
-		if response.StatusCode == http.StatusUnauthorized {
+		if _, keys := serving.auth.factors(); keys == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("enrollment was not picked up: %d (%s)", response.StatusCode, body)
+			t.Fatal("enrollment was not picked up")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	// Removing the last credential reopens the application.
+	cookie := login(t, serving, authenticator, 1)
 	if _, err := manager.removeAll(); err != nil {
 		t.Fatal(err)
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for {
-		response, body = serving.do(t, http.MethodGet, "/api/server", nil, nil)
-		if response.StatusCode == http.StatusOK {
+		response, body = serving.do(t, http.MethodGet, "/api/server", nil, map[string]string{"Cookie": cookie.String()})
+		if response.StatusCode == http.StatusUnauthorized {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("reset was not picked up: %d (%s)", response.StatusCode, body)
+			t.Fatalf("reset status = %d (%s)", response.StatusCode, body)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -1093,7 +1098,7 @@ func TestAuthSessionsHaveAnAbsoluteLifetime(t *testing.T) {
 	}
 	// Far from the cap a renewal keeps the first sign-in and a full lifetime.
 	clock = start.Add(40 * time.Minute)
-	renewed, lifetime, err := manager.renewToken(parsed)
+	renewed, lifetime, err := manager.renewToken(token)
 	if err != nil || lifetime != time.Hour {
 		t.Fatalf("renewal = %s, %v", lifetime, err)
 	}
@@ -1101,9 +1106,17 @@ func TestAuthSessionsHaveAnAbsoluteLifetime(t *testing.T) {
 	if !ok || parsed.First != start.Unix() || parsed.Issued != clock.Unix() {
 		t.Fatalf("renewed token = %+v, %v", parsed, ok)
 	}
+	// Keep the cookie current on the way to the absolute cap.
+	for _, elapsed := range []time.Duration{80 * time.Minute, 120 * time.Minute} {
+		clock = start.Add(elapsed)
+		renewed, _, err = manager.renewToken(renewed)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Close to the cap the renewed cookie is shortened to end exactly there.
 	clock = start.Add(2*time.Hour + 30*time.Minute)
-	renewed, lifetime, err = manager.renewToken(parsed)
+	renewed, lifetime, err = manager.renewToken(renewed)
 	if err != nil || lifetime != 30*time.Minute {
 		t.Fatalf("capped renewal = %s, %v", lifetime, err)
 	}
@@ -1116,7 +1129,7 @@ func TestAuthSessionsHaveAnAbsoluteLifetime(t *testing.T) {
 	if _, ok := manager.verifyToken(authTokenSession, renewed); ok {
 		t.Fatal("session verified at its absolute lifetime")
 	}
-	if _, _, err := manager.renewToken(parsed); err == nil {
+	if _, _, err := manager.renewToken(renewed); err == nil {
 		t.Fatal("renewal extended a session past its absolute lifetime")
 	}
 	// Step-up tokens are short-lived on their own and are not capped.

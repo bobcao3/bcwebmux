@@ -187,7 +187,7 @@ func runAuthList(program string, args []string, logger *slog.Logger) error {
 		return err
 	}
 	if len(state.Credentials) == 0 && state.TOTP == nil {
-		fmt.Printf("No authenticator app or security key is enrolled in %s.\nThe service does not require a login until one is enrolled.\n", cfg.AuthFile)
+		fmt.Printf("No authenticator app or security key is enrolled in %s.\nEnroll a factor on the host to enable sign-in.\n", cfg.AuthFile)
 		fmt.Printf("Enroll the baseline factor with: %s auth totp\n", program)
 		return nil
 	}
@@ -237,7 +237,7 @@ func runAuthList(program string, args []string, logger *slog.Logger) error {
 }
 
 // runAuthRemove revokes credentials. Removing the last one returns the service
-// to its unauthenticated state and invalidates every issued session.
+// to its locked state and invalidates every issued session.
 func runAuthRemove(program string, args []string, logger *slog.Logger) error {
 	var id string
 	var all bool
@@ -336,13 +336,13 @@ func runAuthRemove(program string, args []string, logger *slog.Logger) error {
 	return warnIfEmpty(program, manager, cfg)
 }
 
-// Reports the unauthenticated state that removing the last factor produces.
+// Report how to restore sign-in after removing the last factor.
 func warnIfEmpty(program string, manager *authManager, cfg Config) error {
 	totp, keys := manager.factors()
 	if totp || keys != 0 {
 		return nil
 	}
-	fmt.Printf("No factors remain: %s was reset and the service no longer requires a login.\n", cfg.AuthFile)
+	fmt.Printf("No factors remain: %s was reset. Enroll a factor to enable sign-in.\n", cfg.AuthFile)
 	fmt.Printf("Every issued browser session is invalid. Re-enroll with: %s auth totp\n", program)
 	return nil
 }

@@ -239,7 +239,7 @@ func (s *Server) AuthStatus() string {
 	}
 	totp, keys := s.auth.factors()
 	if !totp && keys == 0 {
-		return "open: no factor is enrolled"
+		return "locked: enroll a factor on the host"
 	}
 	factors := make([]string, 0, 2)
 	if totp {
@@ -409,6 +409,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	scope, _ := s.authScopeFor(r)
+	record := &accessWriter{origin: scope.origin, ResponseWriter: w, request: r, logger: s.logger, start: time.Now()}
+	defer record.record(0) // A panic before the response was committed.
+	s.serveHTTP(record, r)
+	record.record(http.StatusOK) // net/http commits 200 for a handler returning without a write.
+}
+
+func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.ProtoMajor == 3 {
 		// net/http.Server deadlines do not apply to QUIC streams.
 		controller := http.NewResponseController(w)
@@ -476,7 +484,7 @@ func (s *Server) serveREST(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var err error
-		r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBytes)
+		r.Body = limitBody(w, r, MaxRequestBytes)
 		body, err = io.ReadAll(r.Body)
 		if err != nil {
 			var maxBytesError *http.MaxBytesError
@@ -561,7 +569,14 @@ func (s *Server) validOrigin(r *http.Request) bool {
 		return true
 	}
 	values := r.Header.Values("Origin")
-	return len(values) == 1 && s.origins[values[0]]
+	if len(values) != 1 || !s.origins[values[0]] {
+		return false
+	}
+	if s.auth != nil {
+		scope, known := s.authScopeFor(r)
+		return known && scope.origin == values[0]
+	}
+	return true
 }
 
 func isMutation(method string) bool {

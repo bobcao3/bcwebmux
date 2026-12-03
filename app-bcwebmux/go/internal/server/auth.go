@@ -205,7 +205,7 @@ func newAuthManager(path string, ttl time.Duration, origins []string, logger *sl
 // newAuthManagerFor builds the authentication manager for one server
 // configuration, or returns nil when authentication is switched off.
 func newAuthManagerFor(cfg Config, origins []string) (*authManager, error) {
-	if cfg.AuthFile == "" || !cfg.AuthEnabled {
+	if !cfg.AuthEnabled {
 		return nil, nil
 	}
 	ttl := cfg.AuthSessionTTL
@@ -589,8 +589,8 @@ func (m *authManager) reloadLocked(force bool) {
 
 	info, err := os.Stat(m.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		if len(m.state.Credentials) > 0 {
-			m.logger.Warn("authentication state file removed; login is no longer required", "path", m.path)
+		if len(m.state.Credentials) > 0 || m.state.TOTP != nil {
+			m.logger.Warn("authentication state file removed; enrollment required", "path", m.path)
 		}
 		m.state, m.loadedAt, m.loadedSize, m.unreadable = authState{}, time.Time{}, 0, nil
 		return
@@ -796,20 +796,11 @@ func (m *authManager) issueKeyToken(kind, rpID string, credentialID []byte) (str
 	return m.issueToken(kind, authFactorKey, rpID, credentialID)
 }
 
-// issueTOTPToken signs a session for the authenticator app.
-func (m *authManager) issueTOTPToken() (string, error) {
-	return m.issueToken(authTokenSession, authFactorTOTP, "", nil)
-}
-
-// issueTOTPStepUpToken arms credential changes for a session that signed in
-// with the authenticator app: such a session has no key of its own to assert
-// against, and the code was just verified in its place.
-func (m *authManager) issueTOTPStepUpToken() (string, error) {
-	return m.issueToken(authTokenStepUp, authFactorTOTP, "", nil)
-}
-
 func (m *authManager) issueToken(kind, factor, rpID string, credentialID []byte) (string, error) {
-	value, _, err := m.signToken(kind, factor, rpID, credentialID, 0)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reloadLocked(false)
+	value, _, err := m.signTokenLocked(kind, factor, rpID, credentialID, 0)
 	return value, err
 }
 
@@ -821,18 +812,20 @@ var errSessionLifetimeExhausted = errors.New("session has reached its absolute l
 // sign-in time is carried over, so renewals cannot push a session past the
 // absolute lifetime measured from it. The returned duration is the new cookie
 // lifetime, which shrinks as that deadline approaches.
-func (m *authManager) renewToken(token authToken) (string, time.Duration, error) {
+func (m *authManager) renewToken(value string) (string, time.Duration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reloadLocked(false)
+	token, ok := m.verifyTokenLocked(authTokenSession, value)
+	if !ok {
+		return "", 0, errors.New("session is no longer valid")
+	}
 	credentialID, _ := token.credentialID()
-	return m.signToken(authTokenSession, token.Factor, token.RPID, credentialID, token.First)
+	return m.signTokenLocked(authTokenSession, token.Factor, token.RPID, credentialID, token.First)
 }
 
-func (m *authManager) signToken(kind, factor, rpID string, credentialID []byte, first int64) (string, time.Duration, error) {
-	m.refresh()
-	m.mu.Lock()
-	secret := append([]byte(nil), m.state.SessionSecret...)
-	generation := m.state.TOTPGeneration
-	m.mu.Unlock()
-
+func (m *authManager) signTokenLocked(kind, factor, rpID string, credentialID []byte, first int64) (string, time.Duration, error) {
+	secret := m.state.SessionSecret
 	if len(secret) == 0 {
 		return "", 0, errors.New("authentication state has no session secret")
 	}
@@ -858,7 +851,7 @@ func (m *authManager) signToken(kind, factor, rpID string, credentialID []byte, 
 		Issued: now, Expires: expires, First: first,
 	}
 	if factor == authFactorTOTP {
-		token.Gen = generation
+		token.Gen = m.state.TOTPGeneration
 	}
 	encoded, err := json.Marshal(token)
 	if err != nil {
@@ -871,11 +864,14 @@ func (m *authManager) signToken(kind, factor, rpID string, credentialID []byte, 
 func (m *authManager) verifyToken(kind, value string) (authToken, bool) {
 	// The signing key is only present while credentials are enrolled; a reset
 	// therefore invalidates every token issued before it.
-	m.refresh()
 	m.mu.Lock()
-	secret := append([]byte(nil), m.state.SessionSecret...)
-	generation := m.state.TOTPGeneration
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	m.reloadLocked(false)
+	return m.verifyTokenLocked(kind, value)
+}
+
+func (m *authManager) verifyTokenLocked(kind, value string) (authToken, bool) {
+	secret := m.state.SessionSecret
 	if len(secret) == 0 {
 		return authToken{}, false
 	}
@@ -913,7 +909,7 @@ func (m *authManager) verifyToken(kind, value string) (authToken, bool) {
 	}
 	// A TOTP token names the app generation it was issued under; removing or
 	// rotating the app moves the generation on and leaves such tokens behind.
-	if token.Factor == authFactorTOTP && token.Gen != generation {
+	if token.Factor == authFactorTOTP && token.Gen != m.state.TOTPGeneration {
 		return authToken{}, false
 	}
 	return token, true

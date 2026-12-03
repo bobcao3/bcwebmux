@@ -388,7 +388,7 @@ try {
     "the signed-out browser must be refused again",
   );
 
-  // 6. The authenticator app can be removed from the host, which reopens the app.
+  // 6. The authenticator app can be removed from the host, which locks the app pending enrollment.
   const removed = spawn(
     serverPath,
     [
@@ -408,13 +408,12 @@ try {
   assert.equal(await new Promise((resolve) => removed.once("exit", resolve)), 0);
   await waitFor(
     async () => {
-      const response = await fetch(`${origin}/api/server`, { redirect: "manual" }).catch(
-        () => null,
-      );
-      return response?.status === 200;
+      const status = await fetch(`${origin}/auth/session`).then((response) => response.json());
+      const response = await fetch(`${origin}/api/server`, { redirect: "manual" });
+      return !status.totp && status.required && !status.authenticated && response.status === 401;
     },
     10000,
-    () => `removing the factor did not reopen the application\n${log}`,
+    () => `application did not lock after removing its last factor\n${log}`,
   );
 
   console.log("auth-totp-e2e: CLI enrollment, IP-literal sign-in, panel, and reset verified");

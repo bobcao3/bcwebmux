@@ -155,6 +155,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "ghostty-vt", .module = ghostty.module("ghostty-vt") },
                 .{ .name = "font-engine-c", .module = translateC(b, "font-engine-c",
+                    \\#include <stddef.h>
                     \\#include <kb_text_shape.h>
                     \\#include <stb_truetype.h>
                     \\
