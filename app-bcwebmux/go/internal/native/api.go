@@ -1,6 +1,5 @@
-// Package native is the narrow Go-facing boundary for the native bcwebmux
-// session engine. The cgo implementation is deliberately hidden from the HTTP
-// and WebSocket transport.
+// Package native connects the HTTP and WebSocket transports to the session
+// daemon over a Unix socket. It also supports an in-process engine via cgo.
 package native
 
 import "errors"
@@ -27,8 +26,8 @@ type EngineConfig struct {
 	Shell                string
 	Term                 string // Empty selects xterm-ghostty.
 	DisableKittyGraphics bool   // Suppress the Kitty graphics environment hint.
-	// WebPQuality re-encodes Kitty images in PTY output as WebP, lossy at this
-	// quality (1-100), before clients receive them; 0 passes them unchanged.
+	// WebPQuality sets lossy WebP quality (1-100). Zero disables optional
+	// transcoding. The worker still clamps oversized images.
 	WebPQuality uint8
 	Worker      string
 	// ExpectedOrigin is copied into the native engine for same-origin validation;
@@ -69,7 +68,7 @@ type Socket interface {
 	Close() error
 }
 
-// Engine owns all sessions and must outlive every Socket opened from it.
+// Engine must outlive its sockets. Remote sessions belong to the daemon.
 type Engine interface {
 	REST(RESTRequest) (RESTResponse, error)
 	// OpenSocket opts into externally managed transport liveness: missing native

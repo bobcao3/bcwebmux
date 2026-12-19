@@ -73,8 +73,8 @@ pub const MessageQueue = struct {
     }
 };
 
-// The embedding transport (the Go frontend, through the C ABI) drains complete
-// messages from a bounded queue; this socket never writes to a network peer.
+// The daemon and in-process callers drain complete messages through the
+// C ABI. The transport owns network writes.
 pub const Transport = struct {
     context: ?*anyopaque,
     send_binary_fn: *const fn (?*anyopaque, []const u8) anyerror!void,

@@ -61,14 +61,20 @@ for (const chunkSize of [bytes.length, 1]) {
     assert.equal(e.term_resize_canonical(155, 47, 9, 18), 1);
     for (let offset = 0; offset < bytes.length; offset += chunkSize)
       core.write(bytes.subarray(offset, offset + chunkSize));
+    // Page growth is a debug-only diagnostic in Ghostty. A truncated
+    // snapshot reliably exercises the host logger in release builds too.
+    const ptr = e.term_snapshot_reserve(1);
+    assert.ok(ptr);
+    new Uint8Array(e.memory.buffer)[ptr] = 0;
+    assert.equal(e.term_snapshot_restore(1), 0);
     assert.ok(
       logs.some(
         (entry) =>
-          entry.method === "info" &&
+          entry.method === "error" &&
           entry.args[0] === "terminal WASM:" &&
-          entry.args[1].includes("(page_list): adjusting page capacity="),
+          entry.args[1].includes("terminal snapshot decode failed:"),
       ),
-      "page adjustment diagnostic must reach the host, not be suppressed",
+      "snapshot decode error must reach the host",
     );
     for (const entry of logs) assert.ok(new TextEncoder().encode(entry.args[1]).length <= 2048);
 

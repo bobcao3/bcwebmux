@@ -33,8 +33,8 @@ rendering works on WebGPU and WebGL2. This is not full Kitty compatibility.
   carry images, placements and image IDs. Mirror images have no decoded pixels,
   so they restore pending: image identity and protocol behavior persist, but an
   image remains undrawn until retransmission because its encoded bytes are not
-  in the checkpoint. Capture waits for a complete APC/chunk boundary, then
-  applies ordered PTY output once.
+  in the checkpoint. Capture waits until the parser reaches ground and all image
+  uploads finish. Replay resumes with the next PTY output event.
 
 Unsupported: animation commands, filesystem/temporary-file/shared-memory
 sources, and the rest of Kitty's full protocol. The worker validates complete
@@ -70,10 +70,10 @@ its image ID or number, placement keys and quiet setting, so clients retain
 image identity and explicit cell placement. Pixel-based placements after
 resizing refer to the normalized image dimensions; implicit cell sizing also
 uses those dimensions. The worker rejects a transmit-and-display upload with a
-source crop when resizing would change the crop's pixel coordinates. Set
-`webp-quality = 0` in the server config, or pass `--webp-quality=0`, to disable
-optional bandwidth transcoding. Resolution clamping and rejection of unsafe
-uploads remain active at zero quality.
+source crop when resizing would change the crop's pixel coordinates. Pass
+`--webp-quality 0` to `bcwebmux-sessiond` to disable optional transcoding.
+Resolution clamping and rejection of unsafe uploads remain active at zero
+quality.
 
 A bounded upload can pass through unchanged when the image is small, when WebP
 would not shrink the payload substantially, or when the source already uses
@@ -89,20 +89,24 @@ decoder; the browser still decodes every image the browser draws.
 
 ## Build dependency
 
-`app-bcwebmux/build.zig.zon` pins the `bobcao3/ghostty` fork at
-[`728bbef6c`](https://github.com/bobcao3/ghostty/commit/728bbef6c4738f448b8c7afcdd7a21e5c8a3a9fa),
-based on upstream main
-[`08a951834`](https://github.com/ghostty-org/ghostty/commit/08a9518340e19487bd5fdf96963583fb32f0c41f),
-with a verified archive hash. No local checkout or submodule is needed. Three
-patches remain:
+`app-bcwebmux/build.zig.zon` pins the
+[`bobcao3/ghostty` fork](https://github.com/bobcao3/ghostty/commit/0077d3b49333edda1406f1f5942e169a409fd0f1)
+at `0077d3b49`, based on
+[upstream main at `ac799855d`](https://github.com/ghostty-org/ghostty/commit/ac799855da576e1b5eb8c1853085228f5d48c72e).
+Zig verifies the archive hash. The fork carries two changes for the browser.
 
-- Kitty graphics on freestanding targets. Upstream still disables it there,
-  although it no longer reads a clock; the patch rejects the OS-backed media
-  whose loaders do not compile for WASM.
-- A `kitty_graphics` stream-handler effect, through which the adapter applies
-  its limits and keeps encoded bytes.
-- A render-state `pending_images` option. The WASM terminal never holds decoded
-  pixels, and the render state otherwise omits placements of such images.
+- Enable Kitty graphics on freestanding targets and exclude OS-backed loaders at
+  compile time. Upstream disables graphics on these targets even when
+  `+kitty-graphics` is requested.
+- Add the opt-in `RenderState.pending_images` flag. Upstream skips fixed,
+  relative and virtual placements while decoded pixels are pending. The browser
+  needs their geometry because it decodes the pixels outside Ghostty.
+
+The [shared adapter](../common/terminal/graphics/Adapter.zig) uses Ghostty's
+`Stream` and terminal handler for parsing. It takes over completed Kitty APCs to
+enforce upload limits and retain encoded bytes. Ghostty handles cancelled
+strings and all other protocols. A replacement keeps the old image visible until
+the new transmission ends.
 
 C translation uses the official `translate_c` package at Ghostty's commit, since
 Zig 0.17 removed `@cImport`. The server also links libwebp, pinned in the same
@@ -112,12 +116,12 @@ dispatch, and imports Wuffs from the Ghostty dependency.
 To bump the pin, rebase the fork patches onto upstream `main` in a clean
 worktree, retain only patches absent from upstream, and push
 `bcwebmux/wasm-kitty-graphics` with `--force-with-lease`. Then update `.url` to
-the new commit and `.hash` (printed by `zig fetch <url>` from `app-bcwebmux/`)
-in `app-bcwebmux/build.zig.zon`. Update `terminal_abi` in
-`app-bcwebmux/src/session_manifest.zig`, the matching SHA-256 digest in
-`app-bcwebmux/web/SessionWire.js`, and the protocol test constants when changing
-terminal semantics. The client and server require matching compatibility
-identifiers before replaying PTY output.
+the new commit in `app-bcwebmux/build.zig.zon`. Remove the old `.hash`, run
+`zig build` in `app-bcwebmux/` and insert the hash Zig reports. Update
+`terminal_abi` in `app-bcwebmux/src/session_manifest.zig`, the matching SHA-256
+digest in `app-bcwebmux/web/SessionWire.js`, and the protocol test constants
+when changing terminal semantics. The client and server require matching
+compatibility identifiers before replaying PTY output.
 
 ## Verification
 

@@ -5,7 +5,7 @@
 //! runtime CPU dispatch: every file sees WEBP_HAVE_<ISA> so the plain C init
 //! functions reference each SIMD variant, and only the variant files are
 //! compiled for that ISA, so a baseline CPU never executes them. Source lists
-//! follow the pinned release's Makefile.am files.
+//! follow the pinned revision's Makefile.am files.
 
 const std = @import("std");
 

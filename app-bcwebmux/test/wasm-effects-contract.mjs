@@ -41,6 +41,18 @@ function expectStatus(expected) {
 e.term_bootstrap();
 assert.equal(e.term_init(80, 24), 1);
 try {
+  // The graphics handler must still delegate terminal probes, including
+  // queries split across feeds. Replay must emit no replies of either kind.
+  const probes = "\x1b[>4;2m\x1b[?4m\x1b[?15n\x1b_Ga=q,i=7,f=24,s=1,v=1;AQID\x1b\\";
+  const expected = "\x1b[>4;2m\x1b[?13n\x1b_Gi=7;OK\x1b\\";
+  for (const replay of [false, true]) {
+    core.setReplayMode(replay);
+    replies = "";
+    for (const byte of probes) core.write(byte);
+    assert.equal(replies, replay ? "" : expected);
+  }
+  core.setReplayMode(false);
+
   core.write(osc(`52;c;${base64("hello é中")}`));
   assert.deepEqual(writes.pop(), { location: 0, text: "hello é中" });
   core.write(osc("52;c;"));

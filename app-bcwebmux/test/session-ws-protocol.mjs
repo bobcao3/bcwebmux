@@ -37,9 +37,9 @@ const execFileAsync = promisify(execFile),
   } = Protocol,
   INITIAL_CREDIT = 33554432,
   ABI_TEXT =
-    "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-728bbef6c",
+    "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-0077d3b49",
   ABI_DIGEST = new Uint8Array(createHash("sha256").update(ABI_TEXT).digest()),
-  ABI_HEX = "f2af43df1a7117276892bb2260938c52bdc6b76c93c55e3ebec217c4418387cd",
+  ABI_HEX = "7c788475982bd21a9766a062b67be077d417545bb36d54529e75ce5907652eee",
   encoder = new TextEncoder(),
   decoder = new TextDecoder(),
   serverPath = process.argv[2];
@@ -625,8 +625,9 @@ class RawClient {
   }
   async detach(attachment) {
     if (attachment.live && this.socket?.readyState === WebSocket.OPEN)
-      this.send(FrameType.DETACH, new Uint8Array(0), attachment);
-    await this.close();
+      this.send(FrameType.DETACH, new Uint8Array(0), attachment, this.nextRequest());
+    attachment.live = false;
+    if (![...this.attachments.values()].some((other) => other.live)) await this.close();
   }
   async close() {
     if (!this.socket || this.socket.readyState === WebSocket.CLOSED) return;

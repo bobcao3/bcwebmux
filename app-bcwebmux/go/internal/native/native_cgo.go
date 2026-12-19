@@ -18,9 +18,8 @@ import (
 
 const abiVersion = C.BCWMUX_ABI_VERSION
 
-// cgoEngine serializes every native call. The prototype ABI deliberately does
-// not promise that an engine is safe for concurrent calls, and sockets retain a
-// pointer to their parent engine until they close.
+// The C ABI requires callers to serialize all operations on an engine and
+// its sockets. Each socket retains the engine until the socket closes.
 type cgoEngine struct {
 	mu  sync.Mutex
 	ptr *C.bcwebmux_engine

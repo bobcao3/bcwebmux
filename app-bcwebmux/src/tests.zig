@@ -147,3 +147,43 @@ test "graphics checkpoint remaps placements when snapshot history is discarded" 
     try testing.expectEqual(recent_point, restored_screen.pages.pointFromPin(.active, restored_pin.*).?);
     try testing.expect(restored_screen.kitty_images.imageById(42) != null);
 }
+
+test "graphics stream handles split APCs and keeps placements until replacement ends" {
+    const std = @import("std");
+    const ghostty = @import("ghostty-vt");
+    const Graphics = @import("terminal-graphics");
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var terminal = try ghostty.Terminal.init(testing.io, alloc, .{ .cols = 20, .rows = 8 });
+    defer terminal.deinit(alloc);
+    terminal.setKittyGraphicsSizeLimit(alloc, Graphics.image_limit);
+    var adapter = Graphics.init(alloc);
+    defer adapter.deinit();
+    var stream = adapter.initStream(terminal.vtHandler());
+    defer stream.deinit();
+    const storage = &terminal.screens.active.kitty_images;
+
+    const upload = "\x1b_Ga=T,i=7,f=32,s=1,v=1,c=1,r=1,C=1;AQIDBA==";
+    stream.nextSlice(upload);
+    try testing.expect(!stream.ground());
+    stream.nextSlice("\x9b0m");
+    try testing.expect(stream.ground());
+    try testing.expect(storage.imageById(7) == null);
+
+    stream.nextSlice(upload ++ "\x1b\\");
+    const old = storage.imageById(7).?;
+    try testing.expect(old.data.isPending());
+    try testing.expectEqual(1, storage.placements.count());
+    stream.nextSlice("\x1b_Ga=t,i=7,f=32,s=1,v=1,m=1;BQYH\x1b\\");
+    try testing.expect(stream.ground());
+    try testing.expect(!adapter.safeToCapture());
+    try testing.expectEqual(old.transmission, storage.imageById(7).?.transmission);
+    try testing.expectEqual(1, storage.placements.count());
+
+    stream.nextSlice("\x1b_Gm=0;CA==\x1b\\");
+    try testing.expect(adapter.safeToCapture());
+    try testing.expectEqual(0, storage.placements.count());
+    const new = storage.imageById(7).?;
+    try testing.expect(new.transmission != old.transmission);
+    try testing.expectEqualStrings("\x05\x06\x07\x08", adapter.source(terminal.screens.active, 7, new.transmission).?.bytes);
+}

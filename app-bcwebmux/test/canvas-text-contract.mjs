@@ -3,7 +3,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { decodeCanvasText } from "../../wgpuTerminal/src/FramePacket.js";
-import { MAX_RUN_TEXT_BYTES } from "../../wgpuTerminal/src/browser/render/FrameSchema.js";
+import {
+  MAX_RUN_CODEPOINTS,
+  MAX_RUN_TEXT_BYTES,
+} from "../../wgpuTerminal/src/browser/render/FrameSchema.js";
 import {
   splitCanvasLayers,
   isChromaticPixel,
@@ -34,7 +37,8 @@ for (const [offset, count] of [
 ]) {
   assert.throws(() => decodeCanvasText(bytes, offset, count), /text range/);
 }
-assert.throws(() => decodeCanvasText(encoder.encode("x".repeat(33)), 0, 33), /text count/);
+const oversized = encoder.encode("x".repeat(MAX_RUN_CODEPOINTS + 1));
+assert.throws(() => decodeCanvasText(oversized, 0, oversized.length), /text count/);
 assert.equal(COLOR_CHROMA_THRESHOLD, 12);
 assert.equal(isChromaticPixel(255, 255, 255, 255), false);
 assert.equal(isChromaticPixel(255, 0, 0, 255), true);

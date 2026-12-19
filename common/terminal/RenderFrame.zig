@@ -10,8 +10,9 @@ const BitmapBatch = @import("BitmapBatch.zig");
 const Scene = @import("graphics/Scene.zig");
 const Graphics = @import("graphics/Adapter.zig");
 
-const max_cached_codepoints = 32;
 const max_cached_span = 16;
+// Runs contain either one grapheme or a sequence of plain ligature candidates.
+const max_cached_codepoints = @max(max_cached_span, TextView.max_codepoints_per_cell);
 const protocol_cell_limit = std.math.maxInt(u16);
 
 pub const TextBackend = enum(u32) {
@@ -529,38 +530,43 @@ fn buildDirtyRanges(self: *Self, row_count: usize) usize {
     return count;
 }
 
-fn rebuildCompactRow(self: *Self, state: *const ghostty.RenderState, render_cells: anytype, selection: ?[2]u16, y: usize, cols: usize, default_style_id: u16, applied_styles: anytype) !void {
+fn rebuildCompactRow(self: *Self, state: *const ghostty.RenderState, render_cells: anytype, selection: ?[2]u16, y: usize, cols: usize, default_style_id: u16) !void {
     @memset(self.cells.items[y * cols ..][0..cols], Cell{ .glyph = 0, .meta = 0 });
     self.selections.items[y] = try packedSelection(selection);
     self.row_has_blink.items[y] = false;
     const slice = render_cells.slice();
-    const raws = slice.items(.raw);
-    for (raws, 0..) |raw, x| {
+    const styles = slice.items(.style);
+    var previous: ghostty.page.Cell = .{};
+    var style_id = default_style_id;
+    for (slice.items(.raw), 0..) |raw, x| {
         if (raw.wide == .spacer_tail) continue;
-        self.cells.items[y * cols + x] = packedCell(default_style_id, @intCast(raw.gridWidth()));
-    }
-    for (applied_styles) |run| {
-        const run_start = @min(@as(usize, @intCast(run.start)), raws.len);
-        const run_end = @min(@as(usize, @intCast(run.end)), raws.len);
-        if (run_start >= run_end) continue;
-        var style_raw = run_start;
-        while (style_raw < run_end and !hasStyleOrBackground(raws[style_raw])) : (style_raw += 1) {}
-        if (style_raw == run_end) continue;
-        const style_id = try self.internStyle(cellStyle(state, raws[style_raw], run.style));
-        if ((self.styles.items[style_id].flags & 128) != 0) self.row_has_blink.items[y] = true;
-        for (run_start..run_end) |x| {
-            if (raws[x].wide == .spacer_tail or !hasStyleOrBackground(raws[x])) continue;
-            self.cells.items[y * cols + x].meta = (self.cells.items[y * cols + x].meta & ~@as(u32, 0xffff)) | @as(u32, style_id);
+        // Ghostty only populates styles for non-default style IDs. Erased
+        // cells carry their background in raw and have no style run.
+        if (raw.hasStyling()) {
+            if (raw.style_id != previous.style_id) {
+                style_id = try self.internStyle(cellStyle(state, raw, styles[x]));
+                if (styles[x].flags.blink) self.row_has_blink.items[y] = true;
+            }
+        } else switch (raw.content_tag) {
+            .bg_color_palette, .bg_color_rgb => {
+                if (raw.cval() != previous.cval())
+                    style_id = try self.internStyle(cellStyle(state, raw, .{}));
+            },
+            else => style_id = default_style_id,
         }
+        previous = raw;
+        self.cells.items[y * cols + x] = packedCell(style_id, @intCast(raw.gridWidth()));
     }
 }
 
 pub fn prepare(self: *Self, state: *ghostty.RenderState, terminal: *ghostty.Terminal, graphics: *Graphics) !void {
-    return (switch (self.text_backend) {
-        .kb_stb, .canvas => self.prepareCached(state, terminal, graphics),
-    }) catch |err| {
-        self.invalidateRenderCache();
-        return err;
+    errdefer self.invalidateRenderCache();
+    self.prepareCached(state, terminal, graphics) catch |err| {
+        if (err != error.StyleCacheFull) return err;
+        // Style runs don't count erased backgrounds. Repack on actual
+        // overflow: a fresh cache fits one style per cell plus the default.
+        self.render_cache_reset = true;
+        try self.prepareCached(state, terminal, graphics);
     };
 }
 
@@ -578,7 +584,6 @@ fn prepareCached(self: *Self, state: *ghostty.RenderState, terminal: *ghostty.Te
     const rows = state.row_data.slice();
     const row_cells = rows.items(.cells);
     const row_selections = rows.items(.selection);
-    const row_applied_styles = rows.items(.applied_styles);
     const row_dirty = rows.items(.dirty);
     const cursor = state.cursor.viewport;
     const current_cursor_x: ?u16 = if (cursor) |pos| pos.x else null;
@@ -586,18 +591,7 @@ fn prepareCached(self: *Self, state: *ghostty.RenderState, terminal: *ghostty.Te
     const cursor_position_changed = self.previous_cursor_x != current_cursor_x or self.previous_cursor_y != current_cursor_y;
     const bar = terminal.screens.active.pages.scrollbar();
     const dimensions_changed = self.previous_cols != cols or self.previous_rows != rows_count;
-    var reset_styles = self.render_cache_reset or state.dirty == .full;
-    const preliminary_full_rebuild = reset_styles or self.bitmap_cache_reset or dimensions_changed;
-    const style_limit: usize = @min(@as(usize, protocol_cell_limit), partition_capacity + 1);
-    var possible_new_styles: usize = 1;
-    for (0..rows_count) |y| {
-        const cursor_row = cursor_position_changed and
-            ((self.previous_cursor_y != null and self.previous_cursor_y.? == y) or
-                (current_cursor_y != null and current_cursor_y.? == y));
-        if (preliminary_full_rebuild or row_dirty[y] or cursor_row)
-            possible_new_styles += row_applied_styles[y].items.len;
-    }
-    if (self.style_count + possible_new_styles > style_limit) reset_styles = true;
+    const reset_styles = self.render_cache_reset or state.dirty == .full or self.style_count > self.styleLimit();
     const full_rebuild = reset_styles or self.bitmap_cache_reset or dimensions_changed;
     if (reset_styles) {
         self.style_cache.clearRetainingCapacity();
@@ -623,7 +617,7 @@ fn prepareCached(self: *Self, state: *ghostty.RenderState, terminal: *ghostty.Te
         }
     }
     for (row_cells, row_selections, 0..) |*render_cells, selection, y| {
-        if (self.render_row_dirty.items[y]) try self.rebuildCompactRow(state, render_cells, selection, y, cols, default_style_id, row_applied_styles[y].items);
+        if (self.render_row_dirty.items[y]) try self.rebuildCompactRow(state, render_cells, selection, y, cols, default_style_id);
     }
 
     var possible_new_slots: usize = 0;
@@ -667,7 +661,7 @@ fn prepareCached(self: *Self, state: *ghostty.RenderState, terminal: *ghostty.Te
         for (0..rows_count) |y| {
             if (!self.render_row_dirty.items[y]) {
                 self.render_row_dirty.items[y] = true;
-                try self.rebuildCompactRow(state, &row_cells[y], row_selections[y], y, cols, default_style_id, row_applied_styles[y].items);
+                try self.rebuildCompactRow(state, &row_cells[y], row_selections[y], y, cols, default_style_id);
             }
         }
     }
@@ -885,24 +879,11 @@ pub fn accept(self: *Self) void {
 }
 
 fn backgroundIsTrueColor(raw: ghostty.page.Cell, style: ghostty.Style) bool {
-    if (style.flags.inverse) return switch (style.fg_color) {
-        .rgb => true,
-        else => false,
-    };
+    if (style.flags.inverse) return style.fg_color.tag == .rgb;
     return switch (raw.content_tag) {
         .bg_color_rgb => true,
         .bg_color_palette => false,
-        else => switch (style.bg_color) {
-            .rgb => true,
-            else => false,
-        },
-    };
-}
-
-fn hasStyleOrBackground(raw: ghostty.page.Cell) bool {
-    return raw.hasStyling() or switch (raw.content_tag) {
-        .bg_color_rgb, .bg_color_palette => true,
-        else => false,
+        else => style.bg_color.tag == .rgb,
     };
 }
 
@@ -914,8 +895,7 @@ fn defaultCellStyle(state: *const ghostty.RenderState) Style {
     };
 }
 
-fn cellStyle(state: *const ghostty.RenderState, raw: ghostty.page.Cell, stored: ghostty.Style) Style {
-    const style: ghostty.Style = if (raw.hasStyling()) stored else .{};
+fn cellStyle(state: *const ghostty.RenderState, raw: ghostty.page.Cell, style: ghostty.Style) Style {
     var fg = style.fg(.{
         .default = state.colors.foreground,
         .palette = &state.colors.palette,

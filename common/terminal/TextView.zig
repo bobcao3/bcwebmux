@@ -6,7 +6,8 @@ const ghostty = @import("ghostty-vt");
 const Self = @This();
 
 const alloc = std.heap.wasm_allocator;
-const max_codepoints_per_cell = 32;
+// Ghostty counts only the suffix, excluding the cell's base codepoint.
+pub const max_codepoints_per_cell = 1 + ghostty.page.grapheme_max_len;
 
 pub const Row = extern struct {
     text_offset: u32,

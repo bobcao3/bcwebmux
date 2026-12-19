@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const terminalABI = "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-728bbef6c"
+const terminalABI = "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-0077d3b49"
 
 // Foreign SIGIO/SIGPIPE handlers run on the alternate signal stack, including
 // when a signal interrupts a Go goroutine rather than a native I/O worker.

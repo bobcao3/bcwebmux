@@ -9,7 +9,6 @@ const manifest = @import("session_manifest.zig");
 const worker = @import("session_worker.zig");
 
 const Self = @This();
-const continuation_limit = 1024 * 1024;
 const max_title_bytes = 256;
 const max_name_bytes = 80;
 const max_journal_records = 64 * 1024;
@@ -272,7 +271,7 @@ current_checkpoint: ?Checkpoint = null,
 journal: Journal,
 connection: worker.Connection,
 mirror_terminal: ghostty.Terminal,
-mirror_stream: ghostty.TerminalStream,
+mirror_stream: Graphics.Stream,
 graphics: Graphics,
 mirror_reply_failed: bool = false,
 attachments: [max_attachment_slots]AttachmentState = @splat(.{}),
@@ -339,11 +338,7 @@ pub fn create(
         .graphics = Graphics.init(allocator),
     };
     @memcpy(self.name[0..name.len], name);
-    self.mirror_stream = ghostty.TerminalStream.init(.{
-        .allocator = allocator,
-        .handler = configuredHandler(&self.mirror_terminal, term),
-        .continuation_max_bytes = continuation_limit,
-    });
+    self.mirror_stream = self.graphics.initStream(configuredHandler(&self.mirror_terminal, term));
     errdefer self.mirror_stream.deinit();
     self.connection = try worker.spawn(io, executable, shell, term, kitty_graphics, webp_quality, geometry.cols, geometry.rows);
     self.state = .running;
@@ -579,7 +574,7 @@ fn acceptResizeApplied(self: *Self, payload: []const u8) !void {
 
     try self.ensureJournalCapacity(0);
     const now = nowMs(self.io);
-    try self.mirror_stream.handler.resize(.{
+    try self.mirror_stream.handler.inner.resize(.{
         .cols = geometry.cols,
         .rows = geometry.rows,
         .cell_size_px = .{ .width = geometry.cell_width_px, .height = geometry.cell_height_px },
@@ -625,7 +620,7 @@ fn publishOutput(self: *Self, bytes: []const u8) !void {
     self.last_activity_ms = now;
     self.mirror_stream.nextSlice(bytes);
     if (self.mirror_reply_failed) return error.MirrorReplyFailed;
-    if (self.mirror_stream.handler.semantic_failure) return error.MirrorSemanticFailure;
+    if (self.mirror_stream.handler.inner.semantic_failure) return error.MirrorSemanticFailure;
     if (self.bytes_since_checkpoint >= self.limits.checkpoint_output_bytes or
         (monotonicMs(self.io) - self.checkpoint_at_monotonic_ms) >= self.limits.checkpoint_interval_ms)
         self.createCheckpoint(now) catch |err| if (err != error.CaptureDeferred) return err;
@@ -681,21 +676,12 @@ fn dropAttachmentsForRetentionLocked(self: *Self) void {
 }
 
 fn createCheckpoint(self: *Self, now: i64) !void {
-    if (!self.graphics.safeToCapture()) return error.CaptureDeferred;
-    var continuation: std.Io.Writer.Allocating = .init(self.allocator);
-    defer continuation.deinit();
-    try self.mirror_stream.writeContinuation(&continuation.writer);
-    if (continuation.written().len > continuation_limit) return error.ContinuationTooLarge;
-    if (continuation.written().len != 0) return error.CaptureDeferred;
-
+    // Checkpoints contain only committed effects. Defer while the parser
+    // holds a partial sequence or the adapter is assembling an upload.
+    if (!self.mirror_stream.ground() or !self.graphics.safeToCapture()) return error.CaptureDeferred;
     var encoded: std.Io.Writer.Allocating = .init(self.allocator);
     defer encoded.deinit();
-    try ghostty.snapshot.encode(self.allocator, &encoded.writer, &self.mirror_terminal, .{
-        .continuation = if (continuation.written().len == 0)
-            .ground
-        else
-            .{ .bytes = continuation.written() },
-    });
+    try ghostty.snapshot.encode(self.allocator, &encoded.writer, &self.mirror_terminal, .{ .continuation = .ground });
     if (encoded.written().len > self.limits.max_checkpoint_bytes) return error.CheckpointTooLarge;
     const bytes = try encoded.toOwnedSlice();
     var digest: [32]u8 = undefined;
@@ -780,10 +766,8 @@ const Handler = ghostty.TerminalStream.Handler;
 
 fn configuredHandler(value: *ghostty.Terminal, term: []const u8) Handler {
     var handler = value.vtHandler();
-    handler.apc_handler.max_bytes.put(.kitty, Graphics.apc_limit);
     handler.terminfo_name = term;
     handler.effects.write_pty = effectWritePty;
-    handler.effects.kitty_graphics = executeGraphics;
     handler.effects.device_attributes = effectDeviceAttributes;
     handler.effects.title_changed = effectTitle;
     handler.effects.program_status = effectProgramStatus;
@@ -796,13 +780,6 @@ fn configuredHandler(value: *ghostty.Terminal, term: []const u8) Handler {
     handler.effects.bell = effectBell;
     handler.effects.desktop_notification = null;
     return handler;
-}
-
-fn executeGraphics(handler: *Handler, cmd: *ghostty.kitty.graphics.Command) ?ghostty.kitty.graphics.Response {
-    const self: *Self = @alignCast(@fieldParentPtr("mirror_terminal", handler.terminal));
-    const response = self.graphics.execute(handler.terminal, cmd);
-    if (self.graphics.fatal) handler.semantic_failure = true;
-    return response;
 }
 
 fn effectSize(handler: *Handler) ?ghostty.size_report.Size {
@@ -892,7 +869,9 @@ test "terminal answers device attribute and program status support probes" {
     defer terminal.deinit(testing.allocator);
     var handler = configuredHandler(&terminal, "xterm-ghostty");
     handler.effects.write_pty = Capture.write;
-    var stream = ghostty.TerminalStream.init(.{ .allocator = testing.allocator, .handler = handler });
+    var graphics = Graphics.init(testing.allocator);
+    defer graphics.deinit();
+    var stream = graphics.initStream(handler);
     defer stream.deinit();
     stream.nextSlice("\x1b[c");
     try testing.expectEqualStrings("\x1b[?62;22c", Capture.reply[0..Capture.length]);

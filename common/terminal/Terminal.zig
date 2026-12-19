@@ -26,7 +26,7 @@ const empty_render_state: ghostty.RenderState = state: {
 const default_selection_word_boundaries = [_]u21{ 0, ' ', '\t', '\'', '"', '│', '`', '|', ':', ';', ',', '(', ')', '[', ']', '{', '}', '<', '>', '$' };
 
 terminal: ?ghostty.Terminal = null,
-stream: ?ghostty.TerminalStream = null,
+stream: ?Graphics.Stream = null,
 render_state: ghostty.RenderState = empty_render_state,
 staging: [staging_capacity]u8 = undefined,
 snapshot_staging: ?[]u8 = null,
@@ -158,11 +158,7 @@ pub fn term_init(self: *Self, cols: u16, rows: u16) i32 {
     }) catch return 0;
     const value = if (self.terminal) |*t| t else return 0;
     value.setKittyGraphicsSizeLimit(alloc, 16 * 1024 * 1024);
-    self.stream = ghostty.TerminalStream.init(.{
-        .allocator = alloc,
-        .handler = configuredHandler(value),
-        .continuation_max_bytes = continuation_capacity,
-    });
+    self.stream = self.graphics.initStream(configuredHandler(value));
     self.render_state.update(alloc, value) catch {
         self.term_deinit();
         return 0;
@@ -297,11 +293,7 @@ pub fn term_snapshot_restore(self: *Self, len: u32) i32 {
     self.hyperlink_snapshot_len = 0;
     self.last_mouse_cell = null;
     if (self.terminal) |*value| {
-        self.stream = ghostty.TerminalStream.init(.{
-            .allocator = alloc,
-            .handler = configuredHandler(value),
-            .continuation_max_bytes = continuation_capacity,
-        });
+        self.stream = self.graphics.initStream(configuredHandler(value));
         switch (decoded.continuation) {
             .ground => {},
             .bytes => |bytes| self.stream.?.nextSlice(bytes),
@@ -328,7 +320,7 @@ pub fn term_feed(self: *Self, len: u32) i32 {
     self.busy = true;
     defer self.finishBusy();
     value.nextSlice(self.staging[0..len]);
-    return if (value.handler.semantic_failure) 0 else 1;
+    return if (value.handler.inner.semantic_failure) 0 else 1;
 }
 
 pub fn term_zstd_reserve(self: *Self, len: u32) u32 {
@@ -350,7 +342,7 @@ pub fn term_zstd_stream_feed(self: *Self, len: u32, raw_len: u32, crc32c: u32) i
     self.busy = true;
     defer self.finishBusy();
     value.nextSlice(decoded);
-    return if (value.handler.semantic_failure) 0 else 1;
+    return if (value.handler.inner.semantic_failure) 0 else 1;
 }
 
 pub fn term_zstd_frame_decode(self: *Self, len: u32, raw_len: u32, crc32c: u32) i32 {
@@ -409,7 +401,7 @@ pub fn term_resize_canonical(self: *Self, cols: u16, rows: u16, cell_width: u16,
     if (self.terminal == null) return 0;
     self.busy = true;
     defer self.finishBusy();
-    stream_value.handler.resize(.{
+    stream_value.handler.inner.resize(.{
         .cols = cols,
         .rows = rows,
         .cell_size_px = .{ .width = @max(1, @as(u32, cell_width)), .height = @max(1, @as(u32, cell_height)) },
@@ -602,10 +594,8 @@ fn freeSnapshotStaging(self: *Self) void {
 
 fn configuredHandler(value: *ghostty.Terminal) Handler {
     var handler = value.vtHandler();
-    handler.apc_handler.max_bytes.put(.kitty, Graphics.apc_limit);
     handler.terminfo_name = "xterm-256color";
     handler.effects.write_pty = effectWritePty;
-    handler.effects.kitty_graphics = effectGraphics;
     handler.effects.device_attributes = effectDeviceAttributes;
     handler.effects.bell = effectBell;
     handler.effects.title_changed = effectTitle;
@@ -615,13 +605,6 @@ fn configuredHandler(value: *ghostty.Terminal) Handler {
     handler.effects.desktop_notification = effectDesktopNotification;
     handler.effects.clipboard_write = effectClipboardWrite;
     return handler;
-}
-
-fn effectGraphics(handler: *Handler, cmd: *ghostty.kitty.graphics.Command) ?ghostty.kitty.graphics.Response {
-    const self = owner(handler);
-    const response = self.graphics.execute(handler.terminal, cmd);
-    if (self.graphics.fatal) handler.semantic_failure = true;
-    return response;
 }
 
 fn packedRgb(value: u32) ghostty.color.RGB {
@@ -866,10 +849,17 @@ pub fn term_frame_prepare(self: *Self) i32 {
     const previous_cursor_visible = self.render_state.cursor.visible;
     const previous_cursor_blinking = self.render_state.cursor.blinking;
     const previous_cursor_style = self.render_state.cursor.visual_style;
+    const previous_bg = self.render_state.colors.background;
+    const previous_fg = self.render_state.colors.foreground;
     self.render_state.update(alloc, value) catch {
         self.rejectFrame();
         return -1;
     };
+    // DECSCNM can swap the resolved defaults without dirtying any rows.
+    // Every cached style using either default must be resolved again.
+    if (!std.meta.eql(previous_bg, self.render_state.colors.background) or
+        !std.meta.eql(previous_fg, self.render_state.colors.foreground))
+        self.render_state.dirty = .full;
     const cursor_changed =
         !cursorViewportEqual(previous_cursor_viewport, self.render_state.cursor.viewport) or
         previous_cursor_visible != self.render_state.cursor.visible or

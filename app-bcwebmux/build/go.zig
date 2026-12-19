@@ -7,7 +7,7 @@ pub const GoBuild = struct {
 };
 
 pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, web_assets: std.Build.LazyPath, core: *std.Build.Step.Compile, zstd: *std.Build.Step.Compile, webp: *std.Build.Step.Compile) GoBuild {
-    if (target.result.os.tag != .linux) @panic("Go frontend prototype supports Linux targets");
+    if (target.result.os.tag != .linux) @panic("Go frontend requires a Linux target");
     const arch = switch (target.result.cpu.arch) {
         .x86_64 => "amd64",
         .aarch64 => "arm64",

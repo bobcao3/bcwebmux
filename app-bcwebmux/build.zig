@@ -34,7 +34,9 @@ pub fn build(b: *std.Build) void {
     });
     // The headless server is latency-sensitive; Debug Ghostty makes output-heavy apps unusably slow.
     const server_optimize = b.option(std.lang.Optimize, "server-optimize", "Optimization mode for the native server") orelse if (optimize == .debug) .safe else optimize;
+    // The headless VT module needs no GTK runtime or system font libraries.
     const native_ghostty = b.dependency("ghostty", .{
+        .@"app-runtime" = .none,
         .target = target,
         .optimize = server_optimize,
         .simd = false,
@@ -177,6 +179,8 @@ pub fn build(b: *std.Build) void {
     wasm.root_module.addIncludePath(stb.path(""));
     wasm.root_module.addIncludePath(zstd_dep.path("lib"));
     wasm.root_module.linkLibrary(zstd_build.addWasmDecoder(b, zstd_dep, wasm_target, wasm_optimize, b.path("../common/terminal/zstd_libc")));
+    // Keep the size-optimized terminal within its WASM code budget.
+    if (wasm_optimize == .small) wasm.lto = .full;
     wasm.entry = .disabled;
     wasm.rdynamic = true;
     wasm.export_memory = true;
@@ -204,6 +208,8 @@ pub fn build(b: *std.Build) void {
     _ = terminal_licenses.addCopyFile(b.path("../LICENSE"), "LICENSE");
     _ = terminal_licenses.addCopyFile(ghostty.path("LICENSE"), "Ghostty.txt");
     _ = terminal_licenses.addCopyFile(ghostty.builder.dependency("uucode", .{}).path("LICENSE.md"), "uucode.txt");
+    const wuffs_source = wuffs_dep.builder.lazyDependency("wuffs", .{}) orelse return;
+    _ = terminal_licenses.addCopyFile(wuffs_source.path("LICENSE-MIT"), "Wuffs.txt");
     _ = terminal_licenses.addCopyFile(kb.path("LICENSE"), "kb.txt");
     _ = terminal_licenses.addCopyFile(stb.path("LICENSE"), "stb.txt");
     _ = terminal_licenses.addCopyFile(zstd_dep.path("LICENSE"), "zstd.txt");

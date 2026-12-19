@@ -8,25 +8,24 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .ghostty = .{
-            .url = "https://github.com/bobcao3/ghostty/archive/728bbef6c4738f448b8c7afcdd7a21e5c8a3a9fa.tar.gz",
-            .hash = "ghostty-1.3.2-dev-5UdBCyrfhQULc79O5PykWvthm0EwlMWtZmPcylr3yLtI",
+            .url = "https://github.com/bobcao3/ghostty/archive/0077d3b49333edda1406f1f5942e169a409fd0f1.tar.gz",
+            .hash = "ghostty-1.4.1-dev-5UdBCzlxsAX8A5GUskMvbuVz_AF1WqU_3DVQDbqfBdHM",
         },
         .kb = .{
-            .url = "git+https://github.com/JimmyLefevre/kb.git#0432c21056f56b14100ef9dfea96e4c66ed17085",
-            .hash = "N-V-__8AALqjHQCiQE78M1bIx52gy-wz2TENMNQ1hGI2DrFt",
+            .url = "git+https://github.com/JimmyLefevre/kb.git#bb4b226e3343f13e3043f3291193f180d54c5c76",
+            .hash = "N-V-__8AADyJHgDXczJLmisQLcg4PoWJBdlP8yDLSvYHNxRd",
         },
         .stb = .{
-            .url = "git+https://github.com/nothings/stb.git#6b5799bae8a1fe3792691ef4b72ae26434c3e799",
-            .hash = "N-V-__8AAMNjVQBtQqFTqLXf4ajZ6COgMe1AG_STJHG4jkdj",
+            .url = "git+https://github.com/nothings/stb.git#21866938dc8288aec83f31bb02e655a0d3847cd7",
+            .hash = "N-V-__8AABpnVQAfc-_Z1Ukln4Ggju_W0TQP6avvfWaPvOBa",
         },
         .zstd = .{
             .url = "git+https://github.com/facebook/zstd.git#916e8e70b33317d469a41ee837e47317807815c8",
             .hash = "N-V-__8AAETehwBzxnKWxm1XxFPbOj2wXBSgIhhZEYaZBF9n",
         },
-        // libwebp main, pinned after v1.6.0.
         .libwebp = .{
-            .url = "git+https://github.com/webmproject/libwebp.git#ea347f42c4e748e7c991f7f5c12043dcca84c966",
-            .hash = "N-V-__8AAMjQgADGGq6FaadShqYq1Qv8tbp7kJAKcAoTez0T",
+            .url = "git+https://github.com/webmproject/libwebp.git#8d94efee919efbbe816d18c4a43f15bf824a03e8",
+            .hash = "N-V-__8AAKnrjwDCeJ9sSkMdJyGhkrq1Sbl-zMmoZKvBejqy",
         },
         .jetbrains_mono_nerd_font = .{
             .url = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/JetBrainsMono.tar.xz",
@@ -34,7 +33,7 @@
         },
         // Ghostty's translate-c commit, so one translate-c and Aro serve both.
         .translate_c = .{
-            .url = "git+https://codeberg.org/ziglang/translate-c#02ff0c523fb92a38939b04d0145c4a9602a74d56",
+            .url = "https://deps.files.ghostty.org/translate_c-02ff0c523fb92a38939b04d0145c4a9602a74d56.tar.gz",
             .hash = "translate_c-2.0.0-Q_BUWltOBwBYABF84EUL208pIFeUIwbBs29FmVBaafN5",
         },
     },

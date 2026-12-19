@@ -71,6 +71,51 @@ pub fn deinit(self: *Self) void {
     self.* = undefined;
 }
 
+pub const Stream = ghostty.Stream(StreamHandler);
+const Handler = ghostty.TerminalStream.Handler;
+
+pub fn initStream(self: *Self, handler: Handler) Stream {
+    var inner = handler;
+    inner.apc_handler.max_bytes.put(.kitty, apc_limit);
+    return .init(.{
+        .allocator = self.alloc,
+        .handler = .{ .inner = inner, .graphics = self },
+    });
+}
+
+/// Ghostty parses each APC. Take ownership only of a terminated Kitty command
+/// before the default handler decodes its pixels. Delegate cancelled strings
+/// and all other protocols to the terminal handler.
+const StreamHandler = struct {
+    inner: Handler,
+    graphics: *Self,
+
+    pub fn deinit(self: *StreamHandler) void {
+        self.inner.deinit();
+    }
+
+    pub fn vtPrintAscii(self: *StreamHandler, bytes: []const u8) void {
+        self.inner.vtPrintAscii(bytes);
+    }
+
+    pub fn vt(self: *StreamHandler, comptime action: ghostty.StreamAction.Tag, value: ghostty.StreamAction.Value(action)) void {
+        const handler = &self.inner;
+        if (action != .apc_end or !value.terminated or handler.apc_handler.state != .kitty) {
+            return handler.vt(action, value);
+        }
+        var command = handler.apc_handler.end() orelse return;
+        defer command.deinit(handler.terminal.gpa());
+        const response = self.graphics.execute(handler.terminal, &command.kitty);
+        if (self.graphics.fatal) handler.semantic_failure = true;
+        const reply = response orelse return;
+        if (handler.effects.write_pty == null) return;
+        var buffer: [1024]u8 = undefined;
+        var pty = handler.ptyWriter(&buffer);
+        reply.encode(&pty.writer) catch unreachable;
+        pty.writer.flush() catch unreachable;
+    }
+};
+
 pub fn source(self: *const Self, screen: *ghostty.Screen, image_id: u32, transmission: u64) ?Source {
     const value = self.sources.get(.{ .screen = @intFromPtr(screen), .id = image_id }) orelse return null;
     return if (value.transmission == transmission) value else null;
@@ -98,7 +143,10 @@ pub fn execute(self: *Self, terminal: *ghostty.Terminal, cmd: *gfx.Command) ?gfx
             self.state_changed = true;
             if (cmd.control == .delete) {
                 const slot = &self.loading[@backingInt(terminal.screens.active_key)];
-                if (slot.*) |*pending| pending.deinit(self.alloc);
+                if (slot.*) |*pending| {
+                    self.endReplacement(terminal, &pending.first);
+                    pending.deinit(self.alloc);
+                }
                 slot.* = null;
             }
             if (cmd.control == .display and terminal.screens.active.kitty_images.placements.count() >= max_placements) {
@@ -160,6 +208,7 @@ fn transmit(self: *Self, terminal: *ghostty.Terminal, cmd: *gfx.Command) ?gfx.Re
         if (pending.data.items.len > upload_limit or cmd.data.len > upload_limit - pending.data.items.len) {
             const first = pending.first.transmission().?;
             response = .{ .id = first.image_id, .image_number = first.image_number, .placement_id = first.placement_id };
+            self.endReplacement(terminal, &pending.first);
             pending.deinit(self.alloc);
             slot.* = null;
             self.draining[index] = t.more_chunks;
@@ -168,6 +217,7 @@ fn transmit(self: *Self, terminal: *ghostty.Terminal, cmd: *gfx.Command) ?gfx.Re
         }
         pending.data.appendSlice(self.alloc, cmd.data) catch {
             self.fatal = true;
+            self.endReplacement(terminal, &pending.first);
             pending.deinit(self.alloc);
             slot.* = null;
             response.message = "ENOMEM: out of memory";
@@ -187,13 +237,10 @@ fn transmit(self: *Self, terminal: *ghostty.Terminal, cmd: *gfx.Command) ?gfx.Re
         return respond(cmd.quiet, response);
     }
     const storage = &screen.kitty_images;
-    if (t.image_id > 0 and cmd.control != .query) {
-        storage.delete(terminal.io(), self.alloc, terminal, .{ .id = .{ .image_id = t.image_id, .delete = true } });
-        self.reconcile(terminal);
-    }
     const implicit = t.image_id == 0 and t.image_number == 0;
     const id = if (t.image_id != 0) t.image_id else storage.nextImageId(if (implicit) .implicit else .explicit);
     if (cmd.data.len > upload_limit) {
+        self.endReplacement(terminal, cmd);
         self.draining[index] = t.more_chunks;
         response.message = "ENOMEM: upload too large";
         return respond(cmd.quiet, response);
@@ -214,8 +261,18 @@ fn transmit(self: *Self, terminal: *ghostty.Terminal, cmd: *gfx.Command) ?gfx.Re
     return respond(cmd.quiet, self.accept(terminal, cmd, cmd.data, id, &response));
 }
 
+// Like Ghostty, keep the old placements visible until a transmission
+// reusing an explicit ID finishes or is abandoned.
+fn endReplacement(self: *Self, terminal: *ghostty.Terminal, first: *const gfx.Command) void {
+    const id = first.transmission().?.image_id;
+    if (id == 0) return;
+    terminal.screens.active.kitty_images.delete(terminal.io(), self.alloc, terminal, .{ .id = .{ .image_id = id, .delete = true } });
+    self.reconcile(terminal);
+}
+
 fn accept(self: *Self, terminal: *ghostty.Terminal, cmd: *const gfx.Command, bytes: []const u8, id: u32, response: *gfx.Response) gfx.Response {
     const t = cmd.transmission().?;
+    if (cmd.control != .query) self.endReplacement(terminal, cmd);
     const image = inspect(t, bytes) catch |err| {
         response.message = switch (err) {
             error.TooLarge => "ENOMEM: image too large",
@@ -494,7 +551,7 @@ test "graphics rejected upload drains through final chunk without blocking other
         try testing.expectEqualStrings("OK", adapter.execute(&terminal, &query).?.message);
         const image = terminal.screens.active.kitty_images.imageById(99).?;
         try testing.expectEqualStrings(valid.data, adapter.source(terminal.screens.active, 99, image.transmission).?.bytes);
-        var stream = ghostty.TerminalStream.init(.{ .allocator = alloc, .handler = terminal.vtHandler() });
+        var stream = adapter.initStream(terminal.vtHandler());
         defer stream.deinit();
         stream.nextSlice("X");
         try testing.expectEqual(@as(u21, 'X'), terminal.screens.active.pages.getCell(.{ .active = .{ .x = 0, .y = 0 } }).?.cell.codepoint());

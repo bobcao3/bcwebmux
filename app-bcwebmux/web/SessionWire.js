@@ -10,7 +10,7 @@ import {
 } from "./protocol.js";
 
 export const ABI_DIGEST = hexBytes(
-  "f2af43df1a7117276892bb2260938c52bdc6b76c93c55e3ebec217c4418387cd",
+  "7c788475982bd21a9766a062b67be077d417545bb36d54529e75ce5907652eee",
 );
 
 export function createEmitter() {

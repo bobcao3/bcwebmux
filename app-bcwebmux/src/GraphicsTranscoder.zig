@@ -679,7 +679,7 @@ const Recorder = struct {
 /// A Ghostty terminal with the session's graphics adapter, recording replies.
 const Mirror = struct {
     terminal: ghostty.Terminal,
-    stream: ghostty.TerminalStream,
+    stream: Graphics.Stream,
     graphics: Graphics,
     replies: std.ArrayListUnmanaged(u8) = .empty,
 
@@ -691,10 +691,8 @@ const Mirror = struct {
         };
         self.terminal.setKittyGraphicsSizeLimit(testing.allocator, 16 * 1024 * 1024);
         var handler = self.terminal.vtHandler();
-        handler.effects.kitty_graphics = execute;
-        handler.apc_handler.max_bytes.put(.kitty, Graphics.apc_limit);
         handler.effects.write_pty = writePty;
-        self.stream = ghostty.TerminalStream.init(.{ .allocator = testing.allocator, .handler = handler });
+        self.stream = self.graphics.initStream(handler);
     }
 
     fn deinit(self: *Mirror) void {
@@ -702,11 +700,6 @@ const Mirror = struct {
         self.graphics.deinit();
         self.terminal.deinit(testing.allocator);
         self.replies.deinit(testing.allocator);
-    }
-
-    fn execute(handler: *ghostty.TerminalStream.Handler, cmd: *gfx.Command) ?gfx.Response {
-        const self: *Mirror = @fieldParentPtr("terminal", handler.terminal);
-        return self.graphics.execute(handler.terminal, cmd);
     }
 
     fn writePty(handler: *ghostty.TerminalStream.Handler, bytes: []const u8) void {

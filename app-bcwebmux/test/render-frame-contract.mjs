@@ -15,6 +15,7 @@ import {
   STYLE_SIZE,
   FRAME_SIZE,
   SUBMISSION_SIZE,
+  MAX_RUN_TEXT_BYTES,
 } from "../../wgpuTerminal/src/browser/render/FrameSchema.js";
 
 const grain = generateGrain();
@@ -308,7 +309,7 @@ for (const renderer of ["kb-stb", "canvas"]) {
     assert.ok(header.getUint32(88, true) > 0);
     for (const [address, invalid] of [
       [requestsPtr + 12, 1],
-      [requestsPtr + 16, 129],
+      [requestsPtr + 16, MAX_RUN_TEXT_BYTES + 1],
       [requestsPtr + 20, 4],
     ]) {
       const copy = e.memory.buffer.slice(0);
@@ -356,10 +357,72 @@ for (const renderer of ["kb-stb", "canvas"]) {
   assert.equal(core.reset(), true);
   assert.equal(e.term_core_generation(), oldGeneration + 1);
   assert.equal(e.term_frame_finish(oldToken, 1), -2);
+
+  // tmux can paint a row by printing a prefix and erasing the rest in the same color.
+  core.setGlyphPartition({ baseSlot: 0, slotCapacity: 24, generation: 2 }, 16);
+  core.write("\x1b[48;5;238mabc\x1b[K\r\n\x1b[48;2;12;34;56m\x1b[2K");
+  const styles = new Uint32Array(25 * 3);
+  function checkBackgrounds(packet, firstRow, flags) {
+    styles.set(packet.styles, packet.stylesFirst * 3);
+    const cells = new DataView(packet.cells.buffer, packet.cells.byteOffset);
+    for (let i = 0; i < 16; i++) {
+      const id = cells.getUint16(i * CELL_SIZE + 4, true);
+      assert.equal(styles[id * 3 + 1], i < 8 ? firstRow : 0x0c2238, "background at cell " + i);
+      assert.equal(styles[id * 3 + 2], i < 8 ? flags : 256);
+    }
+  }
   assert.equal(
-    core.consumeFrame((packet) => assert.equal(packet.fullFrame, true), expectations),
+    core.consumeFrame((packet) => {
+      assert.equal(packet.fullFrame, true);
+      checkBackgrounds(packet, 0x444444, 0);
+    }, expectations),
     1,
   );
+  // Erase over cached text, then exhaust the style cache with new colors.
+  for (let blue = 0; blue < 24; blue++) {
+    core.write("\x1b[H\x1b[48;2;1;2;" + blue + "m\x1b[2K");
+    assert.equal(
+      core.consumeFrame((packet) => checkBackgrounds(packet, 0x010200 + blue, 256), expectations),
+      1,
+    );
+  }
+
+  // A full Ghostty grapheme fits in one cell, including when split across feeds.
+  core.setTextViewEnabled(true);
+  const suffix = "\u{1d167}".repeat(64);
+  let foreground, background;
+  core.write("\x1b[0m\x1b[2J\x1b[HA");
+  core.write(suffix + "Z");
+  assert.equal(
+    core.consumeFrame((packet) => {
+      const text = "A" + suffix + "Z";
+      ({ foreground, background } = packet);
+      assert.equal(packet.cursorX, 2);
+      assert.ok(new TextDecoder().decode(packet.textBytes).startsWith(text));
+      if (renderer === "canvas") assert.equal(new TextDecoder().decode(packet.canvasText), text);
+    }, expectations),
+    1,
+  );
+
+  // A mode-only write must repaint even rows that received no text.
+  for (const reverse of [true, false]) {
+    core.write(reverse ? "\x1b[?5h" : "\x1b[?5l");
+    assert.equal(
+      core.consumeFrame((packet) => {
+        assert.equal(packet.fullFrame, true);
+        assert.equal(packet.stylesFirst, 0);
+        assert.equal(packet.background, reverse ? foreground : background);
+        assert.equal(packet.foreground, reverse ? background : foreground);
+        const cells = new DataView(packet.cells.buffer, packet.cells.byteOffset);
+        for (let i = 0; i < packet.frameCells; i++) {
+          const id = cells.getUint16(i * CELL_SIZE + 4, true);
+          assert.equal(packet.styles[id * 3], packet.foreground);
+          assert.equal(packet.styles[id * 3 + 1], packet.background);
+        }
+      }, expectations),
+      1,
+    );
+  }
   core.dispose();
 }
 

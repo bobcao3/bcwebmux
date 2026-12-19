@@ -84,8 +84,8 @@ fn initEngine(config: *const CEngineConfig) !*Engine {
     const engine = try allocator.create(Engine);
     errdefer allocator.destroy(engine);
     engine.* = .{ .threaded = undefined, .io = undefined, .registry = undefined, .expected_origin = undefined };
-    // The Go entry point does not provide std.process.Init. Supply libc's
-    // environment explicitly so spawned workers inherit HOME (and shell env).
+    // The C ABI has no std.process.Init. Supply libc's environment so
+    // workers inherit HOME and the rest of the shell environment.
     engine.threaded = std.Io.Threaded.init(allocator, .{
         .environ = .{ .block = .{ .slice = std.mem.span(std.c.environ) } },
     });

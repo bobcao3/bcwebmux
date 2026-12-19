@@ -219,5 +219,5 @@ try {
   await terminateProcess(chromium);
   await terminateProcess(server);
   await terminateProcess(daemon);
-  await rm(profile, { recursive: true, force: true });
+  await rm(profile, { recursive: true, force: true, maxRetries: 3 });
 }

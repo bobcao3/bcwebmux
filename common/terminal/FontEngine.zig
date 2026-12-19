@@ -161,7 +161,7 @@ pub fn shape(
     metrics: Metrics,
 ) !Layout {
     const shape_context = self.context orelse return error.NotInitialized;
-    if (input.len == 0 or input.len > 32 or span_cells == 0 or span_cells > 16)
+    if (input.len == 0 or input.len > max_layout_glyphs or span_cells == 0 or span_cells > 16)
         return error.InvalidRun;
     if (metrics.cell_width == 0 or metrics.cell_height == 0 or metrics.font_size_px == 0)
         return error.InvalidMetrics;

@@ -18,7 +18,7 @@ extern "C" {
  * *_free function. Inputs are borrowed length-delimited bytes; output buffers
  * are not necessarily NUL-terminated. No function invokes a Go callback.
  * Recoverable Zig errors map to status codes; panics are not caught.
- * Worker processes, including the legacy worker entry, exclusively use forkpty.
+ * Each session worker starts its shell with forkpty.
  */
 typedef struct bcwebmux_engine bcwebmux_engine;
 typedef struct bcwebmux_socket bcwebmux_socket;
@@ -49,14 +49,13 @@ typedef struct bcwebmux_engine_config {
     const uint8_t *term;
     size_t term_len;
     uint32_t disable_kitty_graphics; /* 1 suppresses the Kitty graphics environment hint. */
-    /* NULL/zero disables native same-origin validation only for migration
-     * callers that validate externally. */
+    /* NULL/zero leaves origin validation to the transport. */
     const uint8_t *expected_origin;
     size_t expected_origin_len;
     uint32_t max_live_sessions; /* 0 selects manifest default; maximum 64.
                                 * All other limits use native manifest defaults. */
-    /* Kitty images in PTY output are re-encoded as WebP, lossy at this
-     * quality (1-100), before clients receive them; 0 passes them unchanged. */
+    /* Lossy WebP quality (1-100). Zero disables optional transcoding.
+     * The worker still clamps oversized images. */
     uint32_t webp_quality;
 } bcwebmux_engine_config;
 
@@ -109,9 +108,9 @@ typedef struct bcwebmux_message {
 /*
  * Engine lifecycle and REST adapter.
  *
- * engine_open copies worker_path, shell, and expected_origin. Worker and shell
+ * engine_open copies worker_path, shell, term, and expected_origin. Worker and shell
  * must be nonempty and contain no NUL bytes. The worker is invoked as
- * worker_path --session-worker SHELL COLS ROWS.
+ * worker_path --session-worker SHELL COLS ROWS TERM KITTY_GRAPHICS WEBP_QUALITY.
  * Callers must serialize ALL calls sharing an engine, including calls through
  * its sockets, and own handle lifetime. Native ABI handles have no outer lock.
  * engine_close returns BUSY without changing the engine while any socket

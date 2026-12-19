@@ -330,9 +330,7 @@ async function run(backend, device) {
       "\x1b[1;33mtest/snapshot-fixture.zig\x1b[0m",
     ].join("\n");
     await output(`${gallery}\n${numberedSource(source.slice(0, 18))}\n`, true);
-    await evaluate("(async () => { await window.bcwebmux.readPixels(); })()");
-    const fontProbe = await evaluate("window.canvasFontProbe");
-    for (const text of [
+    const samples = [
       "中",
       "文",
       "日",
@@ -347,7 +345,14 @@ async function run(backend, device) {
       "👩🏽‍💻",
       "🇯🇵",
       "❤️",
-    ]) {
+    ];
+    // The PTY title can arrive before the scheduled frame rasterizes the gallery.
+    await until(
+      `${JSON.stringify(samples)}.every(text => window.canvasFontProbe[text])`,
+      "Unicode gallery did not reach Canvas",
+    );
+    const fontProbe = await evaluate("window.canvasFontProbe");
+    for (const text of samples) {
       const probe = fontProbe[text];
       assert.ok(probe, `${prefix}: ${text} did not reach Canvas as intact text`);
       assert.ok(probe.ink > 0, `${prefix}: ${text} rendered blank`);

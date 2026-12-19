@@ -110,6 +110,15 @@ jobs:
           npm pack --workspace=@bcwebmux/wgpu-terminal --pack-destination="$RUNNER_TEMP/artifacts"
           cd "$RUNNER_TEMP/artifacts"
           sha256sum ./*.tgz > wgpu-terminal.sha256
+      - name: Check terminal contracts against the packaged WASM
+        run: |
+          wasm=wgpuTerminal/dist/terminal.wasm
+          node app-bcwebmux/test/render-frame-contract.mjs "$wasm"
+          node app-bcwebmux/test/canvas-text-contract.mjs
+          node app-bcwebmux/test/wasm-effects-contract.mjs "$wasm"
+          node app-bcwebmux/test/wasm-logging-regression.mjs "$wasm"
+          node app-bcwebmux/test/wasm-zstd-contract.mjs "$wasm"
+          node app-bcwebmux/test/wasm-size-contract.mjs "$wasm"
       - name: Verify installation outside the monorepo
         run: |
           mkdir -p "$RUNNER_TEMP/consumer"

@@ -3,7 +3,7 @@
 
 pub const protocol = "bcw.sessions.v2";
 pub const checkpoint_codec = "ghostty-snapshot";
-pub const terminal_abi = "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-728bbef6c";
+pub const terminal_abi = "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-0077d3b49";
 pub const terminal_config = "xterm-ghostty;grapheme-cluster=1;scrollback=8388608;continuation=1048576";
 pub const command_profile = "shell";
 pub const max_connection_attachments: usize = 8;
