@@ -69,7 +69,7 @@ func accessRoute(path string) string {
 		"/auth/register/finish", "/auth/credentials", "/auth/credentials/remove":
 		return path
 	}
-	if _, ok := authRoutes[path]; ok {
+	if _, ok := publicAssetRoutes[path]; ok {
 		return path
 	}
 	if rest, ok := strings.CutPrefix(path, "/api/sessions/"); ok {

@@ -11,8 +11,26 @@ import vm from "node:vm";
 const web = fileURLToPath(new URL("../web/", import.meta.url));
 
 test("install manifest references real icons and a root start URL", async () => {
-  const html = await readFile(path.join(web, "index.html"), "utf8");
-  assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
+  for (const rel of ["index.html", "auth/login.html"]) {
+    const html = await readFile(path.join(web, rel), "utf8");
+    assert.match(
+      html,
+      /<link rel="manifest" href="\/manifest\.webmanifest" crossorigin="use-credentials">/,
+    );
+    assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/icons\/bcwebmux\.svg">/);
+    assert.match(
+      html,
+      /<link rel="apple-touch-icon" sizes="180x180" href="\/icons\/bcwebmux-180\.png">/,
+    );
+    assert.match(html, /<meta name="application-name" content="bcwebmux">/);
+    assert.match(html, /<meta name="mobile-web-app-capable" content="yes">/);
+    assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes">/);
+    assert.match(
+      html,
+      /<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">/,
+    );
+    assert.match(html, /<meta name="apple-mobile-web-app-title" content="bcwebmux">/);
+  }
   const manifest = JSON.parse(await readFile(path.join(web, "manifest.webmanifest"), "utf8"));
   assert.equal(manifest.start_url, "/");
   assert.equal(manifest.scope, "/");

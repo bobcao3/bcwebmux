@@ -58,12 +58,18 @@ func (e *fakeEngine) Close() error {
 
 func testAssets() fs.FS {
 	return fstest.MapFS{
-		"web/index.html":       &fstest.MapFile{Data: []byte("<html><body>test</body></html>")},
-		"web/app.js":           &fstest.MapFile{Data: []byte("console.log('test')")},
-		"web/auth/login.html":  &fstest.MapFile{Data: []byte("<html><body>sign in with a security key</body></html>")},
-		"web/auth/login.js":    &fstest.MapFile{Data: []byte("export {};")},
-		"web/auth/login.css":   &fstest.MapFile{Data: []byte("body {}")},
-		"web/auth/webauthn.js": &fstest.MapFile{Data: []byte("export {};")},
+		"web/index.html":             &fstest.MapFile{Data: []byte("<html><body>test</body></html>")},
+		"web/app.js":                 &fstest.MapFile{Data: []byte("console.log('test')")},
+		"web/auth/login.html":        &fstest.MapFile{Data: []byte("<html><body>sign in with a security key</body></html>")},
+		"web/auth/login.js":          &fstest.MapFile{Data: []byte("export {};")},
+		"web/auth/login.css":         &fstest.MapFile{Data: []byte("body {}")},
+		"web/auth/webauthn.js":       &fstest.MapFile{Data: []byte("export {};")},
+		"web/manifest.webmanifest":   &fstest.MapFile{Data: []byte(`{"name":"bcwebmux","start_url":"/"}`)},
+		"web/sw.js":                  &fstest.MapFile{Data: []byte("self.addEventListener('fetch', () => {});")},
+		"web/icons/bcwebmux.svg":     &fstest.MapFile{Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`)},
+		"web/icons/bcwebmux-180.png": &fstest.MapFile{Data: []byte("\x89PNG\r\n\x1a\n")},
+		"web/icons/bcwebmux-192.png": &fstest.MapFile{Data: []byte("\x89PNG\r\n\x1a\n")},
+		"web/icons/bcwebmux-512.png": &fstest.MapFile{Data: []byte("\x89PNG\r\n\x1a\n")},
 	}
 }
 

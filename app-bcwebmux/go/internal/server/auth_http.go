@@ -27,15 +27,19 @@ import (
 
 // authAssetCSP is the content security policy for the authentication pages.
 // Unlike the application assets they load no WebAssembly and open no sockets.
-const authAssetCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+const authAssetCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 
-// authRoutes are the fixed, publicly reachable authentication assets. Their
-// URLs are user visible and deliberately independent of the file names.
-var authRoutes = map[string]string{
-	"/login":       "auth/login.html",
-	"/login.js":    "auth/login.js",
-	"/login.css":   "auth/login.css",
-	"/webauthn.js": "auth/webauthn.js",
+var publicAssetRoutes = map[string]string{
+	"/login":                  "auth/login.html",
+	"/login.js":               "auth/login.js",
+	"/login.css":              "auth/login.css",
+	"/webauthn.js":            "auth/webauthn.js",
+	"/manifest.webmanifest":   "manifest.webmanifest",
+	"/sw.js":                  "sw.js",
+	"/icons/bcwebmux.svg":     "icons/bcwebmux.svg",
+	"/icons/bcwebmux-180.png": "icons/bcwebmux-180.png",
+	"/icons/bcwebmux-192.png": "icons/bcwebmux-192.png",
+	"/icons/bcwebmux-512.png": "icons/bcwebmux-512.png",
 }
 
 // authScope binds one request Host to the relying party it authenticates
@@ -97,7 +101,7 @@ func (s *Server) authScopeFor(r *http.Request) (authScope, bool) {
 // serveAuthSurface handles every authentication route and reports whether the
 // request belonged to the authentication surface.
 func (s *Server) serveAuthSurface(w http.ResponseWriter, r *http.Request) bool {
-	if rel, ok := authRoutes[r.URL.Path]; ok {
+	if rel, ok := publicAssetRoutes[r.URL.Path]; ok {
 		s.assets.servePath(w, r, rel, authAssetCSP)
 		return true
 	}

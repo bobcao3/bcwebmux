@@ -1143,3 +1143,42 @@ func TestAuthSessionsHaveAnAbsoluteLifetime(t *testing.T) {
 		t.Fatal("step-up token was capped by the session maximum age")
 	}
 }
+
+func TestAuthServesPWAShellAssetsUnauthenticated(t *testing.T) {
+	serving := startAuthServer(t, nil)
+
+	for _, asset := range []struct {
+		path        string
+		contentType string
+	}{
+		{"/manifest.webmanifest", "application/manifest+json"},
+		{"/sw.js", "text/javascript; charset=utf-8"},
+		{"/icons/bcwebmux.svg", "image/svg+xml"},
+		{"/icons/bcwebmux-180.png", "image/png"},
+		{"/icons/bcwebmux-192.png", "image/png"},
+		{"/icons/bcwebmux-512.png", "image/png"},
+	} {
+		response, _ := serving.do(t, http.MethodGet, asset.path, nil, nil)
+		if response.StatusCode != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", asset.path, response.StatusCode)
+		}
+		if got := response.Header.Get("Content-Type"); got != asset.contentType {
+			t.Errorf("GET %s Content-Type = %q, want %q", asset.path, got, asset.contentType)
+		}
+	}
+
+	loginResp, _ := serving.do(t, http.MethodGet, "/login", nil, nil)
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /login status = %d, want 200", loginResp.StatusCode)
+	}
+	if csp := loginResp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "manifest-src 'self'") {
+		t.Errorf("/login CSP = %q, want manifest-src 'self'", csp)
+	}
+
+	for _, protected := range []string{"/", "/app.js", "/icons/other.png"} {
+		response, _ := serving.do(t, http.MethodGet, protected, nil, nil)
+		if response.StatusCode != http.StatusFound || response.Header.Get("Location") != "/login" {
+			t.Errorf("GET %s = %d -> %q, want 302 -> /login", protected, response.StatusCode, response.Header.Get("Location"))
+		}
+	}
+}
