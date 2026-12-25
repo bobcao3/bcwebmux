@@ -1,15 +1,21 @@
 {
-  "version": "2026.9.9",
+  "name": "bcwebmux-workspace",
+  "version": "2026.10.31",
   "private": true,
+  "type": "module",
   "workspaces": [
-    "wgpuTerminal",
-    "app-bcwebmux"
+    "wgpu-terminal"
   ],
   "scripts": {
     "format": "prettier --write \"**/*.{js,mjs,cjs,ts,tsx,md}\"",
-    "format:check": "prettier --check \"**/*.{js,mjs,cjs,ts,tsx,md}\""
+    "format:check": "prettier --check \"**/*.{js,mjs,cjs,ts,tsx,md}\"",
+    "test:unit": "node scripts/run-tests.mjs unit",
+    "test:wasm": "node scripts/run-tests.mjs wasm",
+    "test:integration": "node scripts/run-tests.mjs integration",
+    "test:e2e": "node scripts/run-tests.mjs e2e"
   },
   "devDependencies": {
-    "prettier": "^3.10.2"
+    "prettier": "^3.10.2",
+    "sharp": "0.35.6"
   }
 }

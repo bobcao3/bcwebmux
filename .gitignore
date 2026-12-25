@@ -2,12 +2,9 @@
 /zig-out/
 /zig-pkg/
 /node_modules/
-/app-bcwebmux/.zig-cache/
-/app-bcwebmux/zig-out/
-/app-bcwebmux/zig-pkg/
-/app-bcwebmux/go/vendor/
-/app-bcwebmux/web/fonts/*.woff2
-/wgpuTerminal/dist/
+/server/vendor/
+/web/fonts/*.woff2
+/wgpu-terminal/dist/
 
 *.log
 *.crt

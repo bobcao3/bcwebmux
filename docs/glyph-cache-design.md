@@ -41,7 +41,7 @@ mappings, and resets every `capacity_i` to its current visible size.
 
 The renderer separates logical reservations from physical texture allocation.
 The geometry planner in
-[`GlyphAtlasLimits.js`](../wgpuTerminal/src/browser/render/GlyphAtlasLimits.js)
+[`GlyphAtlasLimits.js`](../wgpu-terminal/src/browser/render/GlyphAtlasLimits.js)
 defines the fixed pixel width, initial allocation, and hardware and byte limits.
 The planner packs whole cell tiles across the fixed width and leaves unused
 pixels at the right edge. Window resizing changes the height ceiling, never the

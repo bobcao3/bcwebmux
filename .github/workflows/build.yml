@@ -42,37 +42,34 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
       - name: Set up Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
-      - name: Install workspace dependencies
-        run: npm ci
-      - name: Build static executables and run native tests
-        working-directory: app-bcwebmux
+      - name: Build static executables, licenses, and run native tests (zero Node)
         env:
           TARGET: ${{ matrix.target }}
           CPU: ${{ matrix.cpu }}
-        run: zig build install test gotest -Dtarget="$TARGET" -Dcpu="$CPU" -Doptimize=small
+        run: zig build install licenses test gotest -Dtarget="$TARGET" -Dcpu="$CPU" --release=small
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
       - name: Verify static linkage and package executables with licenses
         env:
           TARGET_NAME: ${{ matrix.name }}
-        run: node .github/scripts/package-server.mjs "$TARGET_NAME" "$RUNNER_TEMP/artifacts"
+        run: node scripts/package-server.mjs "$TARGET_NAME" "$RUNNER_TEMP/artifacts"
       - name: Test server and worker from the extracted archive
         env:
           TARGET_NAME: ${{ matrix.name }}
         run: |
           tar -xzf "$RUNNER_TEMP/artifacts/bcwebmux-${TARGET_NAME}.tar.gz" -C "$RUNNER_TEMP"
           server="$RUNNER_TEMP/bcwebmux-${TARGET_NAME}/bcwebmux-server"
-          node app-bcwebmux/test/session-shell-integration.mjs "$server"
-          node app-bcwebmux/test/session-api-integration.mjs "$server"
-          node app-bcwebmux/test/session-autostart-integration.mjs "$server"
+          node tests/integration/session-shell.mjs "$server"
+          node tests/integration/session-api.mjs "$server"
+          node tests/integration/session-autostart.mjs "$server"
       - name: Upload server archive and checksum
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -110,15 +107,15 @@ jobs:
           npm pack --workspace=@bcwebmux/wgpu-terminal --pack-destination="$RUNNER_TEMP/artifacts"
           cd "$RUNNER_TEMP/artifacts"
           sha256sum ./*.tgz > wgpu-terminal.sha256
-      - name: Check terminal contracts against the packaged WASM
+      - name: Run unit and terminal WASM contracts against the packaged WASM
         run: |
-          wasm=wgpuTerminal/dist/terminal.wasm
-          node app-bcwebmux/test/render-frame-contract.mjs "$wasm"
-          node app-bcwebmux/test/canvas-text-contract.mjs
-          node app-bcwebmux/test/wasm-effects-contract.mjs "$wasm"
-          node app-bcwebmux/test/wasm-logging-regression.mjs "$wasm"
-          node app-bcwebmux/test/wasm-zstd-contract.mjs "$wasm"
-          node app-bcwebmux/test/wasm-size-contract.mjs "$wasm"
+          npm run test:unit
+          BCWEBMUX_WASM=wgpu-terminal/dist/terminal.wasm node wgpu-terminal/test/render-frame.wasm.test.mjs
+          BCWEBMUX_WASM=wgpu-terminal/dist/terminal.wasm node wgpu-terminal/test/wasm-effects.wasm.test.mjs
+          BCWEBMUX_WASM=wgpu-terminal/dist/terminal.wasm node wgpu-terminal/test/wasm-font.wasm.test.mjs
+          BCWEBMUX_WASM=wgpu-terminal/dist/terminal.wasm node wgpu-terminal/test/wasm-logging.wasm.test.mjs
+          BCWEBMUX_WASM=wgpu-terminal/dist/terminal.wasm node wgpu-terminal/test/wasm-zstd.wasm.test.mjs
+          BCWEBMUX_WASM=wgpu-terminal/dist/terminal.wasm node wgpu-terminal/test/wasm-size.wasm.test.mjs
       - name: Verify installation outside the monorepo
         run: |
           mkdir -p "$RUNNER_TEMP/consumer"

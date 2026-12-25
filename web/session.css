@@ -1,0 +1,699 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Cheng Cao */
+
+#app-shell {
+  --session-drawer-width: clamp(240px, 22vw, 280px);
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: var(--session-drawer-width) minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--color-background);
+}
+
+#workspace {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  grid-column: 2;
+  grid-row: 1;
+  overflow: hidden;
+}
+
+#workspace #terminal {
+  position: absolute;
+  top: var(--keyboard-vv-top, 0px);
+  right: 0;
+  bottom: var(--keyboard-inset, 0px);
+  left: 0;
+}
+
+#session-drawer {
+  z-index: 20;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-column: 1;
+  grid-row: 1;
+  grid-template-rows: minmax(0, 1fr) var(--controls-row-height);
+  overflow: hidden;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--terminal-font);
+}
+
+#session-drawer-summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 max(14px, env(safe-area-inset-left));
+  border-right: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+#session-drawer-status {
+  margin: 0;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#session-list {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: max(8px, env(safe-area-inset-top)) 8px 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--color-border) var(--color-background);
+}
+
+#session-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  min-height: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-group-label {
+  display: block;
+  width: 100%;
+  padding: 8px 10px 2px;
+  border: 0;
+  background: none;
+  color: var(--color-accent);
+  font-family: var(--terminal-font);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-group-label:hover,
+.session-group-label:focus-visible {
+  color: var(--color-foreground);
+  outline: 1px dotted currentcolor;
+  outline-offset: -2px;
+}
+
+.session-row[data-grouped] {
+  margin-left: 10px;
+  border-left-color: var(--color-accent);
+}
+
+.session-row.is-drag-ready {
+  cursor: grabbing;
+  border-color: var(--color-accent);
+}
+
+.session-row.is-drag-ready .session-tab {
+  cursor: grabbing;
+}
+
+.session-row.is-dragging {
+  opacity: 0;
+}
+
+.session-row[data-drop-position="group"] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.session-row[data-drop-position="before"] {
+  border-top-color: var(--color-accent);
+}
+
+.session-row[data-drop-position="after"] {
+  border-bottom-color: var(--color-accent);
+}
+
+.session-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  min-height: 56px;
+  --session-row-border: transparent;
+  --session-row-emphasis: var(--color-border);
+  border: 2px solid var(--session-row-border);
+  background: var(--color-background);
+  overflow: hidden;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.session-row:focus-within {
+  border-color: var(--session-row-emphasis);
+}
+
+.session-row.is-drag-preview {
+  position: fixed;
+  z-index: 90;
+  top: 0;
+  left: 0;
+  margin: 0;
+  border-color: var(--color-accent);
+  background: var(--color-surface);
+  box-shadow: 4px 4px 0 var(--color-border);
+  pointer-events: none;
+  transition: transform 70ms linear;
+  will-change: transform;
+}
+
+.is-session-dragging,
+.is-session-dragging * {
+  cursor: grabbing !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-row.is-drag-preview {
+    transition: none;
+  }
+}
+
+.session-row.is-active {
+  --session-row-border: var(--color-accent);
+  --session-row-emphasis: var(--color-accent);
+}
+
+.session-row:hover {
+  border-color: var(--color-foreground);
+}
+
+.session-tab,
+.session-lifecycle {
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-foreground);
+  font-family: var(--terminal-font);
+}
+
+.session-tab {
+  grid-column: 1;
+  grid-row: 1;
+  z-index: 1;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.session-copy {
+  position: relative;
+  grid-column: 1;
+  grid-row: 1;
+  z-index: 2;
+  display: grid;
+  align-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px 10px 7px 13px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.session-name,
+.session-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-name {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.session-row.is-unread:not(.is-active) .session-name::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--color-success);
+  vertical-align: middle;
+}
+
+.session-detail {
+  color: var(--color-muted);
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.session-row[data-program-status="idle"] {
+  --session-status-color: color-mix(in srgb, var(--color-accent) 65%, var(--color-muted));
+}
+
+.session-row[data-program-status="working"] {
+  animation: session-status-shade 2.4s ease-in-out infinite;
+}
+
+.session-row[data-program-status="working"] {
+  --session-status-color: var(--color-accent);
+}
+
+.session-row[data-program-status="done"] {
+  --session-status-color: var(--color-success);
+}
+
+.session-row[data-program-status="blocked"] {
+  animation: session-status-shade 1.6s steps(1, end) infinite;
+}
+
+.session-row[data-program-status="blocked"] {
+  --session-status-color: oklch(from var(--color-warning) l calc(c * 1.3) h);
+}
+
+.session-row[data-program-status="error"] {
+  --session-status-color: oklch(from var(--color-danger) l calc(c * 1.3) h);
+}
+
+.session-row[data-program-status] {
+  --session-status-dim: 8%;
+  --session-status-bright: 16%;
+  background: color-mix(
+    in srgb,
+    var(--session-status-color) var(--session-status-bright),
+    var(--color-background)
+  );
+}
+
+.session-row[data-program-status="blocked"] {
+  --session-status-dim: 16%;
+  --session-status-bright: 24%;
+}
+
+.session-row[data-program-status] .session-detail {
+  color: color-mix(in srgb, var(--color-foreground) 20%, var(--color-muted));
+}
+
+.session-row[data-progress] .session-detail {
+  color: var(--color-foreground);
+  font-weight: 700;
+}
+
+.session-row[data-progress]::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--session-progress);
+  background: color-mix(in srgb, var(--session-status-color) 24%, transparent);
+  pointer-events: none;
+  content: "";
+}
+
+.session-row.is-paused {
+  animation: none;
+}
+
+#terminal-progress {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@keyframes session-status-shade {
+  0%,
+  100% {
+    background-color: color-mix(
+      in srgb,
+      var(--session-status-color) var(--session-status-dim),
+      var(--color-background)
+    );
+  }
+
+  50% {
+    background-color: color-mix(
+      in srgb,
+      var(--session-status-color) var(--session-status-bright),
+      var(--color-background)
+    );
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-row[data-program-status="working"],
+  .session-row[data-program-status="blocked"] {
+    animation: none;
+  }
+}
+
+.session-lifecycle {
+  grid-column: 2;
+  grid-row: 1;
+  z-index: 2;
+  display: grid;
+  width: 44px;
+  min-width: 44px;
+  height: 100%;
+  padding: 0;
+  place-items: center;
+  border-left: 1px solid var(--color-surface);
+  color: var(--color-muted);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.session-bell-icon {
+  display: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--color-warning);
+  pointer-events: none;
+}
+
+.session-row.is-unread-bell:not(:hover):not(:focus-within) .session-bell-icon {
+  display: block;
+}
+
+.session-row.is-unread-bell:not(:hover):not(:focus-within) .session-lifecycle-icon {
+  display: none;
+}
+
+.session-lifecycle:hover,
+.session-lifecycle:focus-visible {
+  background: var(--color-danger);
+  color: var(--color-background);
+  outline: 0;
+}
+
+.session-tab:focus-visible,
+#session-drawer button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: -4px;
+}
+
+.session-row[data-state="exited"] .session-name,
+.session-row[data-state="failed"] .session-name {
+  color: var(--color-muted);
+}
+
+#session-context-menu {
+  position: fixed;
+  z-index: 80;
+  display: grid;
+  min-width: 168px;
+  gap: 4px;
+  padding: 4px;
+  border: 2px solid var(--color-border);
+  border-radius: 0;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  box-shadow: 4px 4px 0 var(--color-accent);
+  font-family: var(--terminal-font);
+}
+
+#session-context-menu[hidden] {
+  display: none;
+}
+
+#session-context-menu button {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  text-align: left;
+  font: 700 11px/1 var(--terminal-font);
+}
+
+#session-context-menu .session-context-rename:hover,
+#session-context-menu .session-context-rename:focus-visible {
+  background: var(--color-foreground);
+  color: var(--color-background);
+  outline: 0;
+}
+
+#session-context-menu .session-context-lifecycle:hover,
+#session-context-menu .session-context-lifecycle:focus-visible {
+  background: var(--color-danger);
+  color: var(--color-background);
+  outline: 0;
+}
+
+#session-context-menu .session-context-rename:focus-visible,
+#session-context-menu .session-context-lifecycle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: -3px;
+}
+
+#session-context-menu button:disabled {
+  color: var(--color-muted);
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+#session-new {
+  display: grid;
+  flex: 0 0 56px;
+  width: 100%;
+  min-height: 56px;
+  margin: 0;
+  padding: 0;
+  place-items: center;
+  border: 2px solid transparent;
+  border-radius: 0;
+  background: var(--color-background);
+  color: var(--color-muted);
+}
+
+#session-new:hover,
+#session-new:focus-visible {
+  border-color: var(--color-border);
+  color: var(--color-accent);
+  outline: 0;
+}
+
+#session-new svg {
+  fill: currentColor;
+}
+
+#session-new:disabled,
+.session-row button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+#session-toggle {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  padding: 8px;
+  place-items: center;
+  border: 0;
+  border-radius: 0;
+  background: var(--color-surface);
+  color: var(--color-foreground);
+  font: inherit;
+}
+
+#terminal-controls:has(#session-toggle:not([hidden])) {
+  padding-top: 0;
+  padding-bottom: var(--bottom-safe-inset);
+}
+
+#session-toggle:hover,
+#session-toggle[aria-expanded="true"] {
+  color: var(--color-accent);
+}
+
+#session-toggle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+#session-toggle svg {
+  fill: currentColor;
+}
+
+#session-backdrop {
+  display: none;
+}
+
+#session-live-region {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+#session-rename-dialog,
+#session-action-dialog {
+  top: var(--vv-top, 0px);
+  bottom: var(--keyboard-inset, 0px);
+  width: min(460px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(var(--vv-height, 100dvh) - 32px);
+  padding: 0;
+  border: 2px solid var(--color-border);
+  border-radius: 0;
+  box-shadow: 4px 4px 0 var(--color-accent);
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--terminal-font);
+}
+
+#session-rename-dialog::backdrop,
+#session-action-dialog::backdrop {
+  background: rgb(0 0 0 / 78%);
+}
+
+#session-rename-dialog form,
+#session-action-dialog[open] {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+#session-rename-dialog header,
+#session-action-dialog header,
+#session-rename-dialog label,
+#session-action-dialog p {
+  grid-column: 1 / -1;
+}
+
+#session-rename-dialog header,
+#session-action-dialog header {
+  min-height: 48px;
+  padding: 0 14px;
+  border-bottom: 2px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+#session-rename-dialog h1,
+#session-action-dialog h1 {
+  margin: 15px 0;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+}
+
+#session-rename-dialog label,
+#session-action-dialog p {
+  display: grid;
+  gap: 8px;
+  margin: 18px 20px;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+#session-rename-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 9px;
+  border: 2px solid var(--color-border);
+  border-radius: 0;
+  background: var(--color-surface);
+  color: var(--color-foreground);
+  font: 13px/1 var(--terminal-font);
+}
+
+#session-rename-dialog button,
+#session-action-dialog button {
+  min-height: 44px;
+  margin: 0 0 20px 20px;
+  border: 2px solid var(--color-border);
+  border-radius: 0;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font: 700 11px/1 var(--terminal-font);
+}
+
+#session-rename-dialog button:last-child,
+#session-action-dialog button:last-child {
+  margin-right: 20px;
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+  color: var(--color-background);
+}
+
+#session-rename-dialog button:hover,
+#session-rename-dialog button:focus-visible,
+#session-action-dialog button:hover,
+#session-action-dialog button:focus-visible {
+  border-color: var(--color-foreground);
+  background: var(--color-foreground);
+  color: var(--color-background);
+  outline: 0;
+}
+
+@media (min-width: 721px) {
+  #app-shell.drawer-closed {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+
+  #app-shell.drawer-closed #session-drawer {
+    visibility: hidden;
+  }
+
+  #app-shell.drawer-closed #workspace {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 720px) {
+  #app-shell {
+    display: block;
+  }
+
+  #workspace {
+    position: absolute;
+    inset: 0;
+  }
+
+  #session-drawer {
+    position: fixed;
+    top: var(--vv-top, 0px);
+    right: auto;
+    bottom: var(--keyboard-inset, 0px);
+    left: 0;
+    width: min(320px, 86vw);
+    visibility: hidden;
+    transform: translateX(-100%);
+    box-shadow: 6px 0 0 rgb(0 0 0 / 40%);
+  }
+
+  #app-shell.drawer-open #session-drawer {
+    visibility: visible;
+    transform: translateX(0);
+  }
+
+  #app-shell.drawer-open #session-backdrop {
+    position: fixed;
+    z-index: 19;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: rgb(0 0 0 / 66%);
+  }
+}

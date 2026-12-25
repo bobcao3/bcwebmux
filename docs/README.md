@@ -1,17 +1,21 @@
 # Documentation
 
-All first-party architecture, behavior, and design documents live in this
-repository-root `docs/` directory.
+All first-party architecture, operations, behavior, and design documents live in
+this repository-root `docs/` directory.
 
 ## Topics
 
+- [Operations and configuration](operations.md): building, session daemon
+  lifecycle, authentication, TLS/HTTP/3, reverse-proxy forwarding, access logs,
+  and development commands.
 - [FIDO2 authentication](authentication.md): authenticator-app enrollment from
   the CLI, browser login and per-device security key management, session and
   reset semantics.
 - [Connection lifecycle](connection-lifecycle.md): connection ownership,
   liveness, recovery, backpressure, and replay contracts.
-- [Mobile text interactions](mobile-interactions.md): paste support, interaction
-  audit results, remaining limitations, and physical-device checks.
+- [Mobile text interactions](mobile-interactions.md): paste support, virtual
+  keyboard viewport pan/resize modes, interaction audit results, remaining
+  limitations, and physical-device checks.
 - [Glyph cache design](glyph-cache-design.md): cell-sized glyph slots, shared
   atlas ownership, capacity limits, and terminal partitions.
 - [Kitty graphics design](kitty-graphics.md): local Ghostty checkout, WASM
@@ -24,8 +28,7 @@ repository-root `docs/` directory.
 ## Component guides
 
 - [Repository overview](../README.md)
-- [Application setup, configuration, and development](../app-bcwebmux/README.md)
-- [Terminal package build, embedding, and API usage](../wgpuTerminal/README.md)
+- [Terminal package build, embedding, and API usage](../wgpu-terminal/README.md)
 
 ## Storage conventions
 

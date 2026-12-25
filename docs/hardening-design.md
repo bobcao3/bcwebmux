@@ -29,7 +29,7 @@ the rest designs the changes that need a decision before they are built.
 
 ### Today
 
-`app-bcwebmux/src/Session.zig` keeps a libghostty terminal (`mirror_terminal`,
+`daemon/src/Session.zig` keeps a libghostty terminal (`mirror_terminal`,
 `mirror_stream`) and a Kitty graphics adapter per session inside the server
 process, the same process that terminates TLS, holds the authentication state
 and owns every other session. Every byte a program prints is parsed there
@@ -38,10 +38,10 @@ already lives in a separate `bcwebmux-worker` process per session.
 
 Terminal output is attacker-controlled in the ordinary sense: a remote host the
 operator sshes into from inside bcwebmux, or a hostile file that gets `cat`ed,
-chooses it. A memory-safety bug in the parser is therefore code execution in
-the server, and a crash takes down every session at once. Moving the parser out
-does not create a privilege boundary by itself, because the worker runs as the
-same user, but it contains a crash to one session and takes the most complex
+chooses it. A memory-safety bug in the parser is therefore code execution in the
+server, and a crash takes down every session at once. Moving the parser out does
+not create a privilege boundary by itself, because the worker runs as the same
+user, but it contains a crash to one session and takes the most complex
 untrusted-input parser out of the process that matters most.
 
 ### Proposal
@@ -55,23 +55,23 @@ changes.
 Worker protocol additions (`session_worker.zig`, one-byte kind prefix, packets
 of at most 64 KiB as today):
 
-| Direction       | Kind                 | Payload                                                          |
-| --------------- | -------------------- | ---------------------------------------------------------------- |
-| server → worker | `checkpoint_request` | request id (u64)                                                 |
-| worker → server | `checkpoint_begin`   | request id, total bytes (u32), SHA-256, output bytes at capture  |
-| worker → server | `checkpoint_chunk`   | request id, offset (u32), bytes                                  |
-| worker → server | `checkpoint_end`     | request id, status (ok, deferred, too large)                     |
-| worker → server | `title`              | UTF-8 title, at most 256 bytes                                   |
-| worker → server | `program_status`     | encoded `ProgramStatus.Report`                                   |
-| worker → server | `progress_report`    | encoded `ProgressReport`, empty to clear                         |
+| Direction       | Kind                 | Payload                                                         |
+| --------------- | -------------------- | --------------------------------------------------------------- |
+| server → worker | `checkpoint_request` | request id (u64)                                                |
+| worker → server | `checkpoint_begin`   | request id, total bytes (u32), SHA-256, output bytes at capture |
+| worker → server | `checkpoint_chunk`   | request id, offset (u32), bytes                                 |
+| worker → server | `checkpoint_end`     | request id, status (ok, deferred, too large)                    |
+| worker → server | `title`              | UTF-8 title, at most 256 bytes                                  |
+| worker → server | `program_status`     | encoded `ProgramStatus.Report`                                  |
+| worker → server | `progress_report`    | encoded `ProgressReport`, empty to clear                        |
 
 - **Output stays the authority on offsets.** The worker counts the output bytes
-  it has sent and only captures between packets, so a checkpoint's "output
-  bytes at capture" always equals the server's `output_offset` after some
-  journaled event. The server finds that event and records
-  `checkpoint_event_seq` as now; if it cannot (a packet was lost to a failed
-  session) it discards the checkpoint and marks the session failed, which is
-  what happens today when the mirror diverges.
+  it has sent and only captures between packets, so a checkpoint's "output bytes
+  at capture" always equals the server's `output_offset` after some journaled
+  event. The server finds that event and records `checkpoint_event_seq` as now;
+  if it cannot (a packet was lost to a failed session) it discards the
+  checkpoint and marks the session failed, which is what happens today when the
+  mirror diverges.
 - **Capture timing** moves with the data: the worker captures when it has sent
   `checkpoint_output_bytes` since the last one or `checkpoint_interval_ms`
   elapsed, and additionally on request. The server still requests one on exit
@@ -87,15 +87,15 @@ of at most 64 KiB as today):
 - **Metadata events** (`title`, `program_status`, `progress_report`) replace the
   handler effects that mutate `Session` fields today; the server applies them
   under `session.mutex` and bumps the revision the same way.
-- **Failure isolation.** A worker that aborts in the parser closes the
-  seqpacket channel, which the server already reports as `WorkerClosed` and
-  turns into a failed session with its exit status recorded.
+- **Failure isolation.** A worker that aborts in the parser closes the seqpacket
+  channel, which the server already reports as `WorkerClosed` and turns into a
+  failed session with its exit status recorded.
 
 ### Cost and sequencing
 
 - Memory per session is unchanged in total; it moves from the server to the
-  worker. Startup of a session gains the terminal initialisation it already
-  pays today.
+  worker. Startup of a session gains the terminal initialisation it already pays
+  today.
 - Checkpoint latency gains one request/response over the socketpair, at most a
   few milliseconds for a 16 MiB checkpoint streamed in 64 KiB packets.
 - The worker becomes a real Zig program linking libghostty-vt, zstd and the
@@ -104,33 +104,39 @@ of at most 64 KiB as today):
   flag, with the server ignoring the new kinds; (2) switch checkpoint sourcing
   and metadata to the worker and delete the server mirror; (3) optionally
   confine the worker's parser further, for example by splitting the PTY owner
-  and the parser into two processes so the parser can run under seccomp with
-  no file descriptors beyond its two pipes. Step (3) is what turns isolation
-  into a privilege boundary; steps (1) and (2) are worth doing without it.
+  and the parser into two processes so the parser can run under seccomp with no
+  file descriptors beyond its two pipes. Step (3) is what turns isolation into a
+  privilege boundary; steps (1) and (2) are worth doing without it.
 
 ## 2. Trim the unauthenticated status endpoint
 
 ### Today
 
 `GET /auth/session` answers without a session and reports whether the
-authenticator app is enrolled (`totp`), how many security keys cover this
-origin (`enrolled`), the relying party ID, and a human-readable `reason`. The
-login page uses these to decide which form to show. An attacker learns the same
-things before any attempt, including that a given origin has no key and only
-the code path to guess at.
+authenticator app is enrolled (`totp`), how many security keys cover this origin
+(`enrolled`), the relying party ID, and a human-readable `reason`. The login
+page uses these to decide which form to show. An attacker learns the same things
+before any attempt, including that a given origin has no key and only the code
+path to guess at.
 
 ### Proposal
 
 Make the unauthenticated answer independent of the enrolled state:
 
 ```json
-{ "authenticated": false, "required": true, "disabled": false,
-  "origin": true, "secure": true, "stepUp": false }
+{
+  "authenticated": false,
+  "required": true,
+  "disabled": false,
+  "origin": true,
+  "secure": true,
+  "stepUp": false
+}
 ```
 
 - `required` stays, because an open server must bounce the login page back to
-  the application. `origin` and `secure` derive from the request host, not
-  from the state file, and are what the page needs to know whether a WebAuthn
+  the application. `origin` and `secure` derive from the request host, not from
+  the state file, and are what the page needs to know whether a WebAuthn
   ceremony is possible at this address.
 - `totp`, `enrolled`, `rpId` and `reason` leave the unauthenticated response.
   They remain in `GET /auth/credentials`, which already requires a session.
@@ -138,15 +144,15 @@ Make the unauthenticated answer independent of the enrolled state:
   `required` is true and `origin` is true (code field only otherwise). The
   relying party ID is not needed up front: the assertion options returned by
   `/auth/login/begin` carry it.
-- Refusals stop distinguishing "not enrolled" from "wrong": a code posted
-  while no app is enrolled is `401 invalid_code` and counts against the
-  limiter, and `/auth/login/begin` at an origin without a key returns the same
-  `401 authentication_failed` a bad assertion would, after the normal
-  challenge accounting. The specific guidance ("sign in with the app and add a
-  key in Settings → SECURITY") moves to the authenticated Settings panel,
-  where the operator actually fixes it.
-- Tests to update: `auth_totp_test.go` asserts `status["totp"]` at an IP
-  origin; `login.js` branches on `session.totp` and `session.enrolled`.
+- Refusals stop distinguishing "not enrolled" from "wrong": a code posted while
+  no app is enrolled is `401 invalid_code` and counts against the limiter, and
+  `/auth/login/begin` at an origin without a key returns the same
+  `401 authentication_failed` a bad assertion would, after the normal challenge
+  accounting. The specific guidance ("sign in with the app and add a key in
+  Settings → SECURITY") moves to the authenticated Settings panel, where the
+  operator actually fixes it.
+- Tests to update: `auth_totp_test.go` asserts `status["totp"]` at an IP origin;
+  `login.js` branches on `session.totp` and `session.enrolled`.
 
 What this does not hide: that authentication is required at all, and that the
 server is bcwebmux. Both are visible from the login page itself.
@@ -155,11 +161,11 @@ server is bcwebmux. Both are visible from the login page itself.
 
 ### Today
 
-Five rejected codes from anyone lock the code path for everyone, doubling to
-15 minutes. That bounds brute force (about twelve guesses an hour against a
-three-step window of a million codes) at the price of letting any unauthenticated
-client keep the operator out indefinitely with a trickle of bad codes. Security
-key sign-in is unaffected, which is the only current escape.
+Five rejected codes from anyone lock the code path for everyone, doubling to 15
+minutes. That bounds brute force (about twelve guesses an hour against a
+three-step window of a million codes) at the price of letting any
+unauthenticated client keep the operator out indefinitely with a trickle of bad
+codes. Security key sign-in is unaffected, which is the only current escape.
 
 ### Proposal
 
@@ -167,12 +173,12 @@ Two tiers plus an operator escape hatch, all in memory:
 
 1. **Per-source limiter.** Key failures by a hash of the remote address (the
    connection's, not a forwarded header, unless a `trusted-proxies` list is
-   configured and the request arrived from one, in which case the last
-   untrusted hop in `X-Forwarded-For` is used). Keep the current schedule per
-   key: five free failures, then 30 s doubling to 15 min, forgotten after an
-   hour without failures. Store at most 1024 keys in an LRU; evicting a key
-   resets its count, which only helps an attacker who already controls more
-   than a thousand addresses, and the global tier covers that case.
+   configured and the request arrived from one, in which case the last untrusted
+   hop in `X-Forwarded-For` is used). Keep the current schedule per key: five
+   free failures, then 30 s doubling to 15 min, forgotten after an hour without
+   failures. Store at most 1024 keys in an LRU; evicting a key resets its count,
+   which only helps an attacker who already controls more than a thousand
+   addresses, and the global tier covers that case.
 2. **Global ceiling.** Count every rejected code regardless of source. While
    more than 60 failures landed in the last hour, apply the global lock as
    today. Sixty an hour is 1440 a day, an expected 230 days to guess a code
@@ -182,22 +188,22 @@ Two tiers plus an operator escape hatch, all in memory:
 3. **Escape hatch.** `bcwebmux-server auth unlock` writes a `limiterReset`
    timestamp into the state file; the running service picks it up on its next
    refresh (within a second) and clears both tiers. The operator with shell
-   access is the only one who can run it, which is the same trust level that
-   can already reset authentication. Restarting the service keeps working as
-   it does now.
-4. **Observability.** Log once when the global tier engages, with the number
-   of distinct sources and the top three by failures, and once when it
-   releases, instead of one line per rejected attempt during a lock.
+   access is the only one who can run it, which is the same trust level that can
+   already reset authentication. Restarting the service keeps working as it does
+   now.
+4. **Observability.** Log once when the global tier engages, with the number of
+   distinct sources and the top three by failures, and once when it releases,
+   instead of one line per rejected attempt during a lock.
 
 Rejected alternatives: proof-of-work or CAPTCHA on the code form adds client
 complexity for a single-operator service; a longer code window or more digits
-changes what every authenticator app shows; persisting the limiter to disk
-would make every rejected code a write to the state file.
+changes what every authenticator app shows; persisting the limiter to disk would
+make every rejected code a write to the state file.
 
 ### Interaction with the other factors
 
 Security keys stay exempt from both tiers, as now. Step-up with a code
 (`/auth/stepup/totp`) shares the limiter with sign-in because it consumes the
 same codes; a locked limiter therefore also blocks enrolling a key with a code,
-which is acceptable because that operation requires an existing session and
-can wait.
+which is acceptable because that operation requires an existing session and can
+wait.

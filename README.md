@@ -1,50 +1,74 @@
 # bcwebmux
 
-A fast remote terminal: shells run in PTYs on your server and
-reach any browser with persistent sessions, reconnect, GPU
-rendering, and a reusable terminal frontend.
+A fast remote terminal: shells run in PTYs on your server and reach any browser
+with persistent sessions, reconnect, GPU rendering, and a reusable terminal
+frontend.
 
 ## Run it
 
 ```sh
-# From the repository root
-npm install
-cd app-bcwebmux && zig build -Doptimize=small
+# From the repository root (only Zig 0.17.1 required — no Node/npm or system Go)
+zig build --release=small
 ./zig-out/bin/bcwebmux-server auth totp
 ./zig-out/bin/bcwebmux-sessiond &
 ./zig-out/bin/bcwebmux-server --origin http://localhost:8080
 ```
 
-The session daemon must stay running when the web server restarts. Open
-http://localhost:8080. Needs Linux, Zig 0.17.1, Node/npm,
-network access. Sign in with the factor enrolled on the host
-([application guide](app-bcwebmux/README.md)).
+The session daemon stays running when the web server restarts. Open
+http://localhost:8080 and sign in with the factor enrolled on the host
+([operations guide](docs/operations.md)).
 
-## Which piece do I need?
+## Cross-build
 
-- [app-bcwebmux/](app-bcwebmux/): the complete application.
-- [wgpuTerminal/](wgpuTerminal/): the reusable terminal for your
-  own page. It is **not an xterm.js-compatible drop-in API**.
-- [example-terminal/](example-terminal/): single-file playback
-  demo; serve the root, prepare WASM assets, and open the
-  [playback page](example-terminal/asciinema_playback.html).
+From Linux, macOS, or FreeBSD (amd64/arm64) with only Zig 0.17.1 installed:
 
-## Where do I make a change?
+```sh
+zig build --release=small -Dtarget=x86_64-linux-musl -Dcpu=x86_64_v2
+zig build --release=small -Dtarget=aarch64-linux-musl -Dcpu=generic+v8a
+```
 
-UI in [app-bcwebmux/web/](app-bcwebmux/web/), server in
-[app-bcwebmux/go/](app-bcwebmux/go/), sessions in
-[app-bcwebmux/src/](app-bcwebmux/src/), terminal API in
-[wgpuTerminal/src/](wgpuTerminal/src/), WASM engine in
-[common/terminal/](common/terminal/).
+## Layout
+
+- [wgpu-terminal/](wgpu-terminal/): reusable `@bcwebmux/wgpu-terminal` frontend
+  (WebGPU/WebGL2 + Zig/C `wasm/` + `test/`). It is **not an xterm.js-compatible
+  drop-in API**.
+- [daemon/](daemon/): Zig static musl `bcwebmux-sessiond` and PTY
+  `bcwebmux-worker`.
+- [server/](server/): pure-Go (`CGO_ENABLED=0`) HTTP(S)/HTTP/3, WebSocket, and
+  WebAuthn/TOTP frontend (`bcwebmux-server`).
+- [web/](web/): zero-bundler browser application UI.
+- [examples/](examples/): standalone playback demo (`zig build wasm`, serve the
+  repository root, and open
+  [asciinema-playback.html](examples/asciinema-playback.html)).
+- [tests/](tests/): tiered application tests (`unit/`, `integration/`, `e2e/`).
+
+## Development
+
+```sh
+zig build                       # dev build (all targets)
+zig build daemon                # sessiond + worker only
+zig build server                # pure-Go bcwebmux-server only
+zig build wasm                  # embeddable wgpu-terminal WASM + fonts
+zig build web                   # fast UI staging for --web-root ./zig-out/web
+zig build test && zig build gotest
+```
+
+With Node.js installed (`npm install`):
+
+```sh
+npm run test:unit
+npm run test:wasm
+npm run test:integration
+npm run test:e2e
+```
 
 ## Status and non-goals
 
-Usable application; private terminal workspace (unpublished);
-Kitty graphics are a static subset; no offline PWA
-([docs/](docs/README.md)).
+Usable application; private terminal workspace (unpublished); Kitty graphics are
+a static subset; no offline PWA ([docs/](docs/README.md)).
 
 ## License
 
-First-party code is MIT ([LICENSE](LICENSE)); redistributions
-ship [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the
-license texts it points to.
+First-party code is MIT ([LICENSE](LICENSE)); redistributions ship
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the license texts it points
+to.

@@ -47,13 +47,13 @@ device loss or overload behavior.
 
 The PTY worker accepts larger source images than the journal and browser can
 retain. The worker clamps image resolution before forwarding an upload; the
-[normalizer](../app-bcwebmux/src/GraphicsTranscoder.zig) defines source and
-output budgets. An upload that exceeds those budgets or cannot be normalized
-receives a protocol error. The worker discards the remaining image chunks
-without terminating the shell. The
-[graphics adapter](../common/terminal/graphics/Adapter.zig) also bounds retained
-images and placements. Missing browser resources leave images undrawn without
-changing terminal state.
+[normalizer](../daemon/src/GraphicsTranscoder.zig) defines source and output
+budgets. An upload that exceeds those budgets or cannot be normalized receives a
+protocol error. The worker discards the remaining image chunks without
+terminating the shell. The
+[graphics adapter](../wgpu-terminal/wasm/graphics/Adapter.zig) also bounds
+retained images and placements. Missing browser resources leave images undrawn
+without changing terminal state.
 
 ## WebP transcoding
 
@@ -89,7 +89,7 @@ decoder; the browser still decodes every image the browser draws.
 
 ## Build dependency
 
-`app-bcwebmux/build.zig.zon` pins the
+`build.zig.zon` pins the
 [`bobcao3/ghostty` fork](https://github.com/bobcao3/ghostty/commit/0077d3b49333edda1406f1f5942e169a409fd0f1)
 at `0077d3b49`, based on
 [upstream main at `ac799855d`](https://github.com/ghostty-org/ghostty/commit/ac799855da576e1b5eb8c1853085228f5d48c72e).
@@ -102,7 +102,7 @@ Zig verifies the archive hash. The fork carries two changes for the browser.
   relative and virtual placements while decoded pixels are pending. The browser
   needs their geometry because it decodes the pixels outside Ghostty.
 
-The [shared adapter](../common/terminal/graphics/Adapter.zig) uses Ghostty's
+The [shared adapter](../wgpu-terminal/wasm/graphics/Adapter.zig) uses Ghostty's
 `Stream` and terminal handler for parsing. It takes over completed Kitty APCs to
 enforce upload limits and retain encoded bytes. Ghostty handles cancelled
 strings and all other protocols. A replacement keeps the old image visible until
@@ -110,31 +110,30 @@ the new transmission ends.
 
 C translation uses the official `translate_c` package at Ghostty's commit, since
 Zig 0.17 removed `@cImport`. The server also links libwebp, pinned in the same
-manifest and built by `app-bcwebmux/build/webp.zig` with libwebp's runtime SIMD
-dispatch, and imports Wuffs from the Ghostty dependency.
+manifest and built by `build/webp.zig` with libwebp's runtime SIMD dispatch, and
+imports Wuffs from the Ghostty dependency.
 
 To bump the pin, rebase the fork patches onto upstream `main` in a clean
 worktree, retain only patches absent from upstream, and push
 `bcwebmux/wasm-kitty-graphics` with `--force-with-lease`. Then update `.url` to
-the new commit in `app-bcwebmux/build.zig.zon`. Remove the old `.hash`, run
-`zig build` in `app-bcwebmux/` and insert the hash Zig reports. Update
-`terminal_abi` in `app-bcwebmux/src/session_manifest.zig`, the matching SHA-256
-digest in `app-bcwebmux/web/SessionWire.js`, and the protocol test constants
-when changing terminal semantics. The client and server require matching
-compatibility identifiers before replaying PTY output.
+the new commit in `build.zig.zon`. Remove the old `.hash`, run `zig build` at
+the repository root and insert the hash Zig reports. Update `terminal_abi` in
+`daemon/src/session_manifest.zig`, the matching SHA-256 digest in
+`web/SessionWire.js`, and the protocol test constants when changing terminal
+semantics. The client and server require matching compatibility identifiers
+before replaying PTY output.
 
 ## Verification
 
 From this repository root:
 
 ```sh
-cd app-bcwebmux
-zig build terminal-wasm install test gotest --summary all
-node test/render-frame-contract.mjs
-node test/session-api-integration.mjs zig-out/bin/bcwebmux-server
-node test/session-browser-resume.mjs zig-out/bin/bcwebmux-server zig-out/web
-RENDER_BACKEND=webgl2 node test/session-browser-resume.mjs zig-out/bin/bcwebmux-server zig-out/web
-node test/visual-e2e.mjs zig-out/bin/bcwebmux-server zig-out/web
+zig build wasm install test gotest --summary all
+node wgpu-terminal/test/render-frame.wasm.test.mjs
+node tests/integration/session-api.mjs
+node tests/e2e/session-browser-resume.mjs
+RENDER_BACKEND=webgl2 node tests/e2e/session-browser-resume.mjs
+node tests/e2e/visual.mjs
 ```
 
 The HTTPS browser test reads actual pixels for raw and chunked zlib PNG images,
@@ -145,12 +144,8 @@ native continuation test compares operations on restored image IDs and
 subsequent text after checkpoint restore. The desktop/mobile visual suite also
 compares a Kitty RGBA image against committed `kitty-graphics` goldens on both
 backends, using its existing full-viewport capture and diff framework. Browse
-the resulting PNGs in `app-bcwebmux/zig-out/screenshots/index.html`. Browser
-tests require Chromium and OpenSSL for their temporary local certificate. The
-native I/O runtime installs SIGIO/SIGPIPE handlers with `SA_ONSTACK` so the
-handlers use alternate signal stacks when a signal interrupts a Go thread.
-Native tests check the flags and handler restoration; a Go subprocess stress
-test delivers both signals on Go threads and scans their stacks afterward.
+the resulting PNGs in `zig-out/screenshots/index.html`. Browser tests require
+Chromium and OpenSSL for their temporary local certificate.
 
 `zig build test` checks protocol replies and image state for bounded uploads,
 rejection recovery, and preservation of ordinary terminal output. The browser

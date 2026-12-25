@@ -26,8 +26,8 @@ Each attachment incarnation has a fresh unique ID, including after reconnect.
 ATTACH binds that ID to a session and can name its predecessor for ownership
 handover. Subsequent messages identify the attachment directly, without a second
 wire handle, session UUID, or attachment epoch. Message layouts are defined in
-the [browser codec](../app-bcwebmux/web/protocol.js) and
-[server codec](../app-bcwebmux/src/protocol.zig).
+the [browser codec](../web/protocol.js) and
+[server codec](../daemon/src/protocol.zig).
 
 Lifecycle:
 

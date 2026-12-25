@@ -1,7 +1,9 @@
+.agents/
 node_modules/
 zig-out/
 zig-pkg/
 .zig-cache/
-app-bcwebmux/go/vendor/
-wgpuTerminal/dist/
+server/vendor/
+web/lib/lit-html/
+wgpu-terminal/dist/
 package-lock.json

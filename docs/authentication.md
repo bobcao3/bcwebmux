@@ -11,8 +11,7 @@ configured origin. Enroll the first factor from the host to enable sign-in.
   exists. WebAuthn's origin rules mean a key only works at a domain-named
   origin, which is why it is the secondary factor rather than the baseline.
 
-Configuration keys and CLI usage live in the
-[application README](../app-bcwebmux/README.md).
+Configuration keys and CLI usage live in the [operations guide](operations.md).
 
 ## Threat model
 
@@ -80,13 +79,14 @@ bcwebmux-server auth remove --all         # drop every factor
 
 Removing the last factor deletes the session signing key with it, so every
 issued session dies at once, and the running service re-reads the file within a
-second. Deleting the state file also locks the terminal until a factor is enrolled.
+second. Deleting the state file also locks the terminal until a factor is
+enrolled.
 
 Removing the app, or rotating its secret with `--rotate`, revokes every session
-and step-up the app signed in, even when a security key keeps the service
-closed and the app is enrolled again later: the state file counts app
-generations, and a token names the generation it was issued under. Sessions
-signed in with a security key are not affected by changes to the app.
+and step-up the app signed in, even when a security key keeps the service closed
+and the app is enrolled again later: the state file counts app generations, and
+a token names the generation it was issued under. Sessions signed in with a
+security key are not affected by changes to the app.
 
 ## Security keys (optional)
 
@@ -139,32 +139,33 @@ startup, and an origin that cannot host a ceremony is reported with the reason.
 
 Both factors issue the same session cookie:
 
-| Property | Value                                                                                                                  |
-| -------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Name     | `bcwebmux_session`                                                                                                     |
-| Content  | base64url payload + HMAC-SHA256 signature                                                                              |
+| Property | Value                                                                                                                      |
+| -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Name     | `bcwebmux_session`                                                                                                         |
+| Content  | base64url payload + HMAC-SHA256 signature                                                                                  |
 | Payload  | version, factor, relying party and credential (keys only), app generation (app only), first sign-in, issued-at, expires-at |
-| Flags    | `HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` for `https` origins                                                  |
-| Lifetime | `--auth-session-ttl`, default 168h, re-issued after half its lifetime                                                  |
-| Maximum  | `--auth-session-max-age`, default 720h after the first sign-in, however often the session is renewed                   |
+| Flags    | `HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` for `https` origins                                                      |
+| Lifetime | `--auth-session-ttl`, default 168h, re-issued after half its lifetime                                                      |
+| Maximum  | `--auth-session-max-age`, default 720h after the first sign-in, however often the session is renewed                       |
 
 The signing key is a random 32-byte value in the state file. A session is
 re-validated on every request: the signature, the expiry, the absolute maximum
 age, and the presence of the factor it was issued to must all hold, and sessions
 outlive a service restart because that key is on disk. Renewal carries the first
 sign-in time forward and shortens the last cookie to end at the maximum age, so
-a cookie that is used continuously still forces a fresh sign-in once a month. An authenticator-app session works at every
-address the server answers on, because the browser scopes each cookie to the
-host that issued it; a key session is additionally bound to the relying party it
-was issued for.
+a cookie that is used continuously still forces a fresh sign-in once a month. An
+authenticator-app session works at every address the server answers on, because
+the browser scopes each cookie to the host that issued it; a key session is
+additionally bound to the relying party it was issued for.
 
-Open WebSockets recheck the cookie used for their handshake every second. An expired
-cookie or revoked factor closes the connection. A client can reconnect with a
-current cookie.
+Open WebSockets recheck the cookie used for their handshake every second. An
+expired cookie or revoked factor closes the connection. A client can reconnect
+with a current cookie.
 
 ## Guards and endpoints
 
-With authentication enabled, protected routes require a session even before enrollment.
+With authentication enabled, protected routes require a session even before
+enrollment.
 
 | Request        | Unauthenticated result                 |
 | -------------- | -------------------------------------- |
