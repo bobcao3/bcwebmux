@@ -42,21 +42,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
-        with:
-          version: ${{ env.ZIG_VERSION }}
-          use-cache: false
-      - name: Build static executables, licenses, and run native tests (zero Node)
-        env:
-          TARGET: ${{ matrix.target }}
-          CPU: ${{ matrix.cpu }}
-        run: zig build install licenses test gotest -Dtarget="$TARGET" -Dcpu="$CPU" --release=small
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+      - name: Set up Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - name: Install frontend dependencies and prepare fonts
+        run: |
+          npm ci
+          npm run prepare:fonts
+      - name: Build static executables, licenses, and run native tests
+        env:
+          TARGET: ${{ matrix.target }}
+          CPU: ${{ matrix.cpu }}
+        run: zig build install licenses test gotest -Dtarget="$TARGET" -Dcpu="$CPU" --release=small
       - name: Verify static linkage and package executables with licenses
         env:
           TARGET_NAME: ${{ matrix.name }}

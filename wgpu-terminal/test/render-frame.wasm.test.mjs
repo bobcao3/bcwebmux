@@ -49,7 +49,14 @@ const fontFaces = await Promise.all(
     "JetBrainsMonoNerdFontMono-Bold.ttf",
     "JetBrainsMonoNerdFontMono-Italic.ttf",
     "JetBrainsMonoNerdFontMono-BoldItalic.ttf",
-  ].map((name) => readFile(new URL(`fonts/${name}`, wasmUrl))),
+  ].map(async (name) => {
+    try {
+      return await readFile(new URL(`fonts/${name}`, wasmUrl));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      return await readFile(new URL(`../dist/fonts/${name}`, import.meta.url));
+    }
+  }),
 );
 
 // Restores must resize renderer admission before any active or inactive core

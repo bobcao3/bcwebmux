@@ -8,19 +8,19 @@ transport, and it is not an xterm.js-compatible drop-in. The API is
 
 ## Build and consume
 
-Private npm workspace (no published install); building WASM needs only Zig
-0.17.1, and packing needs Node/npm. Packed-asset consumers need no Zig.
+Private npm workspace (no published install); building `terminal.wasm` needs
+only Zig 0.17.1, and preparing fonts / packing needs Node/npm. Packed-asset
+consumers need no Zig.
 
 ```sh
 # From the repository root
-zig build wasm --release=small
-# Or build and pack the npm tarball:
 npm install && npm pack --workspace=@bcwebmux/wgpu-terminal
 ```
 
-`prepack` builds only `wasm` through the root `build.zig`, not the session
-daemon or Go server, and copies `zig-out/wgpu-terminal/` into
-`wgpu-terminal/dist/`.
+`prepack` builds only `wasm` through the root `build.zig` (not the session
+daemon or Go server), copies `zig-out/wgpu-terminal/` into
+`wgpu-terminal/dist/`, and fetches SHA-256-verified JetBrains Mono Nerd Font
+TTFs into `wgpu-terminal/dist/fonts/`.
 
 Your application supplies a DOM container, the package CSS, a browser with
 WebGPU or WebGL2, a served `terminal.wasm` URL as `wasmUrl` with the four TTFs
@@ -47,7 +47,7 @@ backend.onData((bytes) => terminal.write(bytes));
 await terminal.open(document.querySelector("#terminal-container"));
 ```
 
-Playback-only example (no PTY, needs `zig build wasm`):
+Playback-only example (no PTY, needs `npm run prepare:fonts && zig build wasm`):
 [asciinema-playback.html](../examples/asciinema-playback.html).
 
 Compressed input: call `core.resetZstdStream()` when a zstd stream starts, then

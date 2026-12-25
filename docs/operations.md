@@ -7,9 +7,11 @@ from snapshots.
 
 ## Build and run
 
-First run: [repository quickstart](../README.md#run-it). Building needs Zig
-0.17.1 and network access (no Node.js or system Go required); the build embeds
-the web UI, and any browser with WebGPU or WebGL2 uses it.
+First run: [repository quickstart](../README.md#run-it). Building the full
+application needs Zig 0.17.1, Node/npm (for frontend fonts), and network access
+(no system Go required); native-only targets (`daemon`, `wasm`, `test`,
+`gotest`) need only Zig. The build embeds the web UI, and any browser with
+WebGPU or WebGL2 uses it.
 
 Before exposing the terminal remotely or reaching it from a phone, configure
 trusted HTTPS and enroll a factor below, or use an authenticated TLS proxy. An

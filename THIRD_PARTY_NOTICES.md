@@ -83,17 +83,18 @@ and the license texts it points to alongside them.
 - **License:** SIL Open Font License 1.1
 - **Copyright:** Copyright 2020 The JetBrains Mono Project Authors
 - **Used as:** the served terminal font (`JetBrainsMonoNerdFontMono-*.ttf`),
-  fetched from the pinned `nerd-fonts` release in `build.zig.zon`.
+  fetched and SHA-256-verified from the pinned `ryanoasis/nerd-fonts` `v3.5.1`
+  commit by `wgpu-terminal/scripts/prepare-fonts.mjs`.
 - **License text:** [web/fonts/OFL.txt](web/fonts/OFL.txt), also installed to
-  `zig-out/wgpu-terminal/fonts/OFL.txt` and `zig-out/share/licenses/OFL.txt`.
+  `wgpu-terminal/dist/fonts/OFL.txt` and `zig-out/share/licenses/OFL.txt`.
 
 ### Noto Color Emoji
 
 - **License:** SIL Open Font License 1.1
 - **Copyright:** Copyright 2021 Google Inc. All Rights Reserved.
 - **Used as:** the served emoji fallback font
-  (`fonts/NotoColorEmoji-Regular.woff2`), fetched from the pinned
-  `@fontsource/noto-color-emoji` 5.3.2 tarball in `build.zig.zon`.
+  (`fonts/NotoColorEmoji-Regular.woff2`), installed from the
+  `@fontsource/noto-color-emoji` 5.3.2 npm package declared in `package.json`.
 - **License text:**
   [@fontsource/noto-color-emoji/LICENSE](https://unpkg.com/@fontsource/noto-color-emoji@5.3.2/LICENSE),
   copied to `fonts/NotoColorEmoji-OFL.txt` and
@@ -153,9 +154,10 @@ included in the artifacts:
   `toolchains/go-manifest.json`.
 - **Ghostty build helpers** `aro` (MIT, Copyright (c) 2021 Veikka Tuominen) and
   `translate_c`.
-- **npm devDependencies** — `npm install` installs `prettier` and test-only
-  `sharp` (Apache-2.0) and their transitive dependencies; neither is required to
-  run `zig build`.
+- **npm dependencies** — `npm install` resolves `@fontsource/noto-color-emoji`
+  (covered above), the workspace packages, and the dev/test-only `prettier` and
+  `sharp` (Apache-2.0) packages. Native-only Zig targets (`daemon`, `wasm`,
+  `test`, `gotest`) do not require Node/npm.
 - **Chromium** and **OpenSSL**, used by the browser and HTTPS test suites.
 
 ## Referenced at runtime

@@ -52,11 +52,9 @@ pub fn build(b: *std.Build) void {
     const mode = resolveBuildMode(b);
     const test_filters = b.option([][]const u8, "test-filter", "Filter Zig tests") orelse &[0][]const u8{};
 
-    // --- Shared dependencies ---
+    // --- Shared native/WASM dependencies (compiled code only; fonts are frontend-managed) ---
     const zstd_dep = b.dependency("zstd", .{});
     const libwebp = b.dependency("libwebp", .{});
-    const jetbrains_mono_nerd_font = b.dependency("jetbrains_mono_nerd_font", .{});
-    const noto_color_emoji = b.dependency("noto_color_emoji", .{});
     const terminal_font_styles = [_][]const u8{ "Regular", "Bold", "Italic", "BoldItalic" };
 
     // --- WebAssembly terminal core (wgpu-terminal/wasm) ---
@@ -224,7 +222,7 @@ pub fn build(b: *std.Build) void {
     const wuffs_source = wuffs_dep.builder.lazyDependency("wuffs", .{}) orelse return;
     const uucode_dep = wasm_ghostty.builder.dependency("uucode", .{});
 
-    const wasm_step = b.step("wasm", "Build and install embeddable wgpu-terminal WASM and font assets");
+    const wasm_step = b.step("wasm", "Build and install terminal.wasm and its native notices/licenses");
     const terminal_wasm_install = b.addInstallFile(wasm.getEmittedBin(), "wgpu-terminal/terminal.wasm");
     wasm_step.dependOn(&terminal_wasm_install.step);
 
@@ -232,15 +230,14 @@ pub fn build(b: *std.Build) void {
     _ = web_assets.addCopyDirectory(b.path("web"), "", .{ .exclude_extensions = &.{".woff2"} });
     _ = web_assets.addCopyDirectory(b.path("wgpu-terminal/src"), "wgpu-terminal/src", .{});
     _ = web_assets.addCopyDirectory(b.path("wgpu-terminal/css"), "wgpu-terminal/css", .{});
+    // Frontend fonts are managed outside build.zig.zon (`npm install && npm run prepare:fonts`).
     for (terminal_font_styles) |style| {
-        const basename = b.fmt("JetBrainsMonoNerdFontMono-{s}", .{style});
-        const font = jetbrains_mono_nerd_font.path(b.fmt("{s}.ttf", .{basename}));
-        const font_install = b.addInstallFile(font, b.fmt("wgpu-terminal/fonts/{s}.ttf", .{basename}));
-        wasm_step.dependOn(&font_install.step);
-        _ = web_assets.addCopyFile(font, b.fmt("fonts/{s}.ttf", .{basename}));
+        const basename = b.fmt("JetBrainsMonoNerdFontMono-{s}.ttf", .{style});
+        _ = web_assets.addCopyFile(
+            b.path(b.fmt("wgpu-terminal/dist/fonts/{s}", .{basename})),
+            b.fmt("fonts/{s}", .{basename}),
+        );
     }
-    const font_license_install = b.addInstallFile(b.path("web/fonts/OFL.txt"), "wgpu-terminal/fonts/OFL.txt");
-    wasm_step.dependOn(&font_license_install.step);
     // The WASM terminal embeds Ghostty, so its notices must travel with the package.
     const notices_install = b.addInstallFile(b.path("THIRD_PARTY_NOTICES.md"), "wgpu-terminal/THIRD_PARTY_NOTICES.md");
     wasm_step.dependOn(&notices_install.step);
@@ -262,11 +259,11 @@ pub fn build(b: *std.Build) void {
 
     _ = web_assets.addCopyFile(b.path("THIRD_PARTY_NOTICES.md"), "THIRD_PARTY_NOTICES.md");
     _ = web_assets.addCopyFile(
-        noto_color_emoji.path("package/files/noto-color-emoji-emoji-400-normal.woff2"),
+        b.path("node_modules/@fontsource/noto-color-emoji/files/noto-color-emoji-emoji-400-normal.woff2"),
         "fonts/NotoColorEmoji-Regular.woff2",
     );
     _ = web_assets.addCopyFile(
-        noto_color_emoji.path("package/LICENSE"),
+        b.path("node_modules/@fontsource/noto-color-emoji/LICENSE"),
         "fonts/NotoColorEmoji-OFL.txt",
     );
     _ = web_assets.addCopyFile(wasm.getEmittedBin(), "terminal.wasm");
@@ -303,7 +300,7 @@ pub fn build(b: *std.Build) void {
     _ = bundle_licenses.addCopyFile(libwebp.path("COPYING"), "libwebp-COPYING.txt");
     _ = bundle_licenses.addCopyFile(libwebp.path("PATENTS"), "libwebp-PATENTS.txt");
     _ = bundle_licenses.addCopyFile(b.path("web/fonts/OFL.txt"), "OFL.txt");
-    _ = bundle_licenses.addCopyFile(noto_color_emoji.path("package/LICENSE"), "NotoColorEmoji-OFL.txt");
+    _ = bundle_licenses.addCopyFile(b.path("node_modules/@fontsource/noto-color-emoji/LICENSE"), "NotoColorEmoji-OFL.txt");
     _ = bundle_licenses.addCopyFile(b.path("web/lib/lit-html/LICENSE"), "lit-html.txt");
     _ = bundle_licenses.addCopyFile(go_frontend.toolchain.path(b, "LICENSE"), "Go.txt");
     const licenses_install = b.addInstallDirectory(.{
