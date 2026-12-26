@@ -19,22 +19,26 @@ fn resolveBuildMode(b: *std.Build) BuildMode {
     const explicit_optimize = b.option(
         std.lang.Optimize,
         "optimize",
-        "Override optimization mode (prefer --release, --release=small|safe|fast)",
+        "Override optimization mode (prefer --release, --release=safe|small|fast)",
     );
+    // Transitive deps (Ghostty's uucode and translate_c) call
+    // standardOptimizeOption(.{}) without a preferred mode, which rejects .any.
+    if (b.graph.release_mode == .any) b.graph.release_mode = .safe;
     const base: std.lang.Optimize = explicit_optimize orelse switch (b.graph.release_mode) {
         .off => .debug,
-        .any, .small => .small,
-        .safe => .safe,
+        .any, .safe => .safe,
+        .small => .small,
         .fast => .fast,
     };
     const is_release = b.graph.release_mode != .off or (explicit_optimize != null and explicit_optimize.? != .debug);
-    // The headless daemon is latency-sensitive (Debug Ghostty makes output-heavy
-    // apps unusably slow) and parses untrusted terminal output, so keep runtime
-    // safety checks active even under --release=small unless overridden.
+    // Server binaries parse untrusted terminal output and image payloads, so
+    // default to ReleaseSafe (keeping runtime safety checks active even in dev
+    // builds where Debug Ghostty is unusably slow, or under --release=small).
     const daemon = b.option(std.lang.Optimize, "daemon-optimize", "Optimization mode for sessiond and worker") orelse
         if (base == .debug or base == .small) .safe else base;
-    // Image encoding is the worker's hot path; size-optimized libwebp encodes markedly slower.
-    const webp: std.lang.Optimize = if (daemon == .small) .fast else daemon;
+    // Image encoding is the worker's hot path; size-optimized libwebp encodes
+    // markedly slower, and ReleaseSafe preserves C UB checks.
+    const webp: std.lang.Optimize = if (daemon == .small) .safe else daemon;
     const wasm = b.option(std.lang.Optimize, "wasm-optimize", "Optimization mode for terminal.wasm") orelse .small;
     return .{
         .base = base,

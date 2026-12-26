@@ -134,7 +134,7 @@ Set `BCWEBMUX_DEBUG=1` for per-frame transport diagnostics.
 Run from the repository root:
 
 ```sh
-zig build --release=small
+zig build --release
 zig build test && zig build gotest
 npm run test:unit
 npm run test:wasm

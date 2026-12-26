@@ -9,7 +9,7 @@ frontend.
 ```sh
 # From the repository root (Zig 0.17.1 + Node.js for frontend fonts)
 npm install && npm run prepare:fonts
-zig build --release=small
+zig build --release
 ./zig-out/bin/bcwebmux-server auth totp
 ./zig-out/bin/bcwebmux-sessiond &
 ./zig-out/bin/bcwebmux-server --origin http://localhost:8080
@@ -26,8 +26,8 @@ From Linux, macOS, or FreeBSD (amd64/arm64) after
 `test`, and `gotest` need only Zig 0.17.1):
 
 ```sh
-zig build --release=small -Dtarget=x86_64-linux-musl -Dcpu=x86_64_v2
-zig build --release=small -Dtarget=aarch64-linux-musl -Dcpu=generic+v8a
+zig build --release -Dtarget=x86_64-linux-musl -Dcpu=x86_64_v2
+zig build --release -Dtarget=aarch64-linux-musl -Dcpu=generic+v8a
 ```
 
 ## Layout

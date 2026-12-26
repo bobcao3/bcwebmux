@@ -60,7 +60,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           CPU: ${{ matrix.cpu }}
-        run: zig build install licenses test gotest -Dtarget="$TARGET" -Dcpu="$CPU" --release=small
+        run: zig build install licenses test gotest -Dtarget="$TARGET" -Dcpu="$CPU" --release
       - name: Verify static linkage and package executables with licenses
         env:
           TARGET_NAME: ${{ matrix.name }}
