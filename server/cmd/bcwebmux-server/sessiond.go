@@ -32,6 +32,9 @@ func connectSessionDaemon(socket string, logger *slog.Logger) (daemon.Engine, er
 	if mkdirErr := os.Mkdir(filepath.Dir(socket), 0700); mkdirErr != nil && !errors.Is(mkdirErr, os.ErrExist) {
 		return nil, fmt.Errorf("create session socket directory: %w", mkdirErr)
 	}
+	if verifyErr := daemon.VerifySocketDir(socket); verifyErr != nil {
+		return nil, verifyErr
+	}
 	cmd := exec.Command(binary, "--socket", socket)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

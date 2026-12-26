@@ -28,9 +28,11 @@ fn resolveBuildMode(b: *std.Build) BuildMode {
         .fast => .fast,
     };
     const is_release = b.graph.release_mode != .off or (explicit_optimize != null and explicit_optimize.? != .debug);
-    // The headless daemon is latency-sensitive; Debug Ghostty makes output-heavy apps unusably slow.
+    // The headless daemon is latency-sensitive (Debug Ghostty makes output-heavy
+    // apps unusably slow) and parses untrusted terminal output, so keep runtime
+    // safety checks active even under --release=small unless overridden.
     const daemon = b.option(std.lang.Optimize, "daemon-optimize", "Optimization mode for sessiond and worker") orelse
-        if (base == .debug) .safe else base;
+        if (base == .debug or base == .small) .safe else base;
     // Image encoding is the worker's hot path; size-optimized libwebp encodes markedly slower.
     const webp: std.lang.Optimize = if (daemon == .small) .fast else daemon;
     const wasm = b.option(std.lang.Optimize, "wasm-optimize", "Optimization mode for terminal.wasm") orelse .small;

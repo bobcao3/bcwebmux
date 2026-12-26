@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -202,6 +203,75 @@ type authSession struct {
 	keyID  []byte
 }
 
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	unmapped := addr.Unmap()
+	for _, prefix := range s.trustedProxies {
+		if prefix.Contains(unmapped) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseCleanIP(value string) (netip.Addr, bool) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return netip.Addr{}, false
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil || addr.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+// clientSourceKey identifies the client IP for authentication rate limiters.
+// Forwarded headers are only consulted when the socket peer matches
+// --trusted-proxy; X-Forwarded-For is walked right-to-left so a spoofed
+// left-hand address cannot forge another client's bucket.
+func (s *Server) clientSourceKey(r *http.Request) string {
+	var peer netip.Addr
+	var ok bool
+	if addrPort, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+		peer, ok = addrPort.Addr().Unmap(), true
+	} else if addr, valid := parseCleanIP(r.RemoteAddr); valid {
+		peer, ok = addr, true
+	}
+	if !ok {
+		return r.RemoteAddr
+	}
+	if !s.isTrustedProxy(peer) {
+		return peer.String()
+	}
+	var hops []string
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		for part := range strings.SplitSeq(header, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				hops = append(hops, trimmed)
+			}
+		}
+	}
+	if len(hops) > 0 {
+		for i := len(hops) - 1; i >= 0; i-- {
+			hop, valid := parseCleanIP(hops[i])
+			if !valid {
+				break
+			}
+			if !s.isTrustedProxy(hop) {
+				return hop.String()
+			}
+		}
+		return peer.String()
+	}
+	if cf, valid := parseCleanIP(r.Header.Get("CF-Connecting-IP")); valid {
+		return cf.String()
+	}
+	return peer.String()
+}
+
 // An authenticator-app session works at every address, including IP literals;
 // a security key session is bound to the relying party it was issued for.
 func (s *Server) sessionFor(r *http.Request, scope authScope) (authSession, bool) {
@@ -212,7 +282,14 @@ func (s *Server) sessionFor(r *http.Request, scope authScope) (authSession, bool
 	if err != nil {
 		return authSession{}, false
 	}
-	token, ok := s.auth.verifyToken(authTokenSession, cookie.Value)
+	return s.sessionTokenValid(cookie.Value, scope)
+}
+
+func (s *Server) sessionTokenValid(value string, scope authScope) (authSession, bool) {
+	if s.auth == nil || scope.origin == "" || value == "" {
+		return authSession{}, false
+	}
+	token, ok := s.auth.verifyToken(authTokenSession, value)
 	if !ok {
 		return authSession{}, false
 	}
@@ -229,7 +306,8 @@ func (s *Server) sessionFor(r *http.Request, scope authScope) (authSession, bool
 		if !ok {
 			return authSession{}, false
 		}
-		if _, found := s.auth.lookup(scope.rpID, credentialID); !found {
+		cred, found := s.auth.lookup(scope.rpID, credentialID)
+		if !found || cred.Credential.Authenticator.CloneWarning {
 			return authSession{}, false
 		}
 		return authSession{factor: authFactorKey, keyID: credentialID}, true
@@ -238,7 +316,7 @@ func (s *Server) sessionFor(r *http.Request, scope authScope) (authSession, bool
 }
 
 func (s *Server) stepUpValid(r *http.Request, scope authScope) bool {
-	if s.auth == nil {
+	if s.auth == nil || scope.origin == "" {
 		return false
 	}
 	cookie, err := r.Cookie(authStepUpCookie)
@@ -257,41 +335,48 @@ func (s *Server) stepUpValid(r *http.Request, scope authScope) bool {
 		totp, _ := s.auth.factors()
 		return totp
 	}
-	if token.RPID != scope.rpID {
+	if scope.problem != "" || scope.rpID == "" || token.RPID != scope.rpID {
 		return false
 	}
 	credentialID, ok := token.credentialID()
 	if !ok {
 		return false
 	}
-	_, found := s.auth.lookup(scope.rpID, credentialID)
-	return found
+	cred, found := s.auth.lookup(scope.rpID, credentialID)
+	return found && !cred.Credential.Authenticator.CloneWarning
 }
 
 // requireSession guards the application surface. It fails closed: any enrolled
 // factor protects every origin, so an address without a security key of its
-// own still needs a sign-in.
-func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) bool {
+// own still needs a sign-in. It returns the active session token (renewed if
+// renewal ran) so WebSocket rechecks track the latest cookie.
+func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) (string, bool) {
 	if s.auth == nil {
-		return true
+		return "", true
 	}
 	scope, _ := s.authScopeFor(r)
 	if _, ok := s.sessionFor(r, scope); ok {
-		s.renewSession(w, r, scope)
-		return true
+		token := ""
+		if cookie, err := r.Cookie(authSessionCookie); err == nil {
+			token = cookie.Value
+		}
+		if renewed := s.renewSession(w, r, scope); renewed != "" {
+			token = renewed
+		}
+		return token, true
 	}
 	if r.URL.Path == "/ws" {
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "unauthenticated", http.StatusUnauthorized)
-		return false
+		return "", false
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		writeJSONError(w, http.StatusUnauthorized, "unauthenticated", "sign in to continue")
-		return false
+		return "", false
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, "/login", http.StatusFound)
-	return false
+	return "", false
 }
 
 // renewSession re-issues a session cookie once it has passed half its
@@ -299,25 +384,26 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) bool {
 // one still ages out. Renewal never extends a session past the absolute
 // lifetime measured from its first sign-in: the last cookie before that
 // deadline is shortened to end exactly there.
-func (s *Server) renewSession(w http.ResponseWriter, r *http.Request, scope authScope) {
+func (s *Server) renewSession(w http.ResponseWriter, r *http.Request, scope authScope) string {
 	cookie, err := r.Cookie(authSessionCookie)
 	if err != nil {
-		return
+		return ""
 	}
 	token, ok := s.auth.verifyToken(authTokenSession, cookie.Value)
 	if !ok {
-		return
+		return ""
 	}
 	if s.auth.now().Unix()-token.Issued < int64((s.auth.ttl / 2).Seconds()) {
-		return
+		return ""
 	}
 	value, lifetime, err := s.auth.renewToken(cookie.Value)
 	if err != nil {
 		// At the absolute lifetime the current cookie runs out on its own and
 		// the next request after that lands on the login page.
-		return
+		return ""
 	}
 	http.SetCookie(w, authCookie(authSessionCookie, value, lifetime, scope.secure))
+	return value
 }
 
 func (s *Server) serveLoginBegin(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +424,17 @@ func (s *Server) serveLoginBegin(w http.ResponseWriter, r *http.Request) {
 			"no security key is enrolled for this origin; sign in with the authenticator app and add one in Settings → SECURITY")
 		return
 	}
+	source := s.clientSourceKey(r)
+	if allowed, retry := s.auth.allowLoginBegin(source, s.auth.now()); !allowed {
+		seconds := int(retry.Seconds())
+		if seconds < 1 {
+			seconds = 1
+		}
+		w.Header().Set("Retry-After", fmt.Sprint(seconds))
+		writeJSONError(w, http.StatusTooManyRequests, "rate_limited",
+			fmt.Sprintf("too many login attempts; try again in %ds", seconds))
+		return
+	}
 	instance, err := s.auth.webauthnFor(scope.rpID)
 	if err != nil {
 		s.authInternal(w, "relying party configuration", err)
@@ -352,7 +449,7 @@ func (s *Server) serveLoginBegin(w http.ResponseWriter, r *http.Request) {
 		s.authInternal(w, "begin login", err)
 		return
 	}
-	if err := s.auth.beginChallenge(authKindLogin, scope.rpID, "", session); err != nil {
+	if err := s.auth.beginChallengeFor(authKindLogin, scope.rpID, "", source, session); err != nil {
 		s.authInternal(w, "store login ceremony", err)
 		return
 	}
@@ -392,8 +489,17 @@ func (s *Server) serveLoginFinish(w http.ResponseWriter, r *http.Request) {
 		s.authFailure(w, r, "validate login", err)
 		return
 	}
+	if stored, found := s.auth.lookup(scope.rpID, credential.ID); found && stored.Credential.Authenticator.CloneWarning {
+		s.authFailure(w, r, "cloned security key rejected", errors.New("authenticator sign counter previously did not advance"))
+		return
+	}
 	if err := s.auth.recordUse(scope.rpID, credential); err != nil {
 		s.authInternal(w, "record credential use", err)
+		return
+	}
+	if credential.Authenticator.CloneWarning {
+		s.recheckSockets()
+		s.authFailure(w, r, "cloned security key rejected", errors.New("authenticator sign counter did not advance"))
 		return
 	}
 	value, err := s.auth.issueKeyToken(authTokenSession, scope.rpID, credential.ID)
@@ -436,12 +542,13 @@ func (s *Server) serveTOTPVerify(w http.ResponseWriter, r *http.Request) {
 // code means or how long the next attempt must wait.
 func (s *Server) verifyTOTPCode(w http.ResponseWriter, r *http.Request, kind, code string) (string, bool) {
 	now := s.auth.now()
-	value, outcome := s.auth.verifyTOTP(kind, code, now)
+	source := s.clientSourceKey(r)
+	value, outcome := s.auth.verifyTOTPForSource(kind, source, code, now)
 	switch outcome {
 	case totpAccepted:
 		return value, true
 	case totpLocked:
-		remaining := s.auth.totpLockRemaining(now)
+		remaining := s.auth.totpLockRemainingForSource(source, now)
 		seconds := int(remaining.Seconds()) + 1
 		w.Header().Set("Retry-After", fmt.Sprint(seconds))
 		writeJSONError(w, http.StatusTooManyRequests, "rate_limited",
@@ -534,8 +641,17 @@ func (s *Server) serveStepUpFinish(w http.ResponseWriter, r *http.Request) {
 		s.authFailure(w, r, "validate step-up", err)
 		return
 	}
+	if stored, found := s.auth.lookup(scope.rpID, credential.ID); found && stored.Credential.Authenticator.CloneWarning {
+		s.authFailure(w, r, "cloned security key rejected", errors.New("authenticator sign counter previously did not advance"))
+		return
+	}
 	if err := s.auth.recordUse(scope.rpID, credential); err != nil {
 		s.authInternal(w, "record credential use", err)
+		return
+	}
+	if credential.Authenticator.CloneWarning {
+		s.recheckSockets()
+		s.authFailure(w, r, "cloned security key rejected", errors.New("authenticator sign counter did not advance"))
 		return
 	}
 	value, err := s.auth.issueKeyToken(authTokenStepUp, scope.rpID, credential.ID)
@@ -757,6 +873,7 @@ func (s *Server) serveCredentialRemove(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not_found", "no such credential is enrolled for this origin")
 		return
 	}
+	s.recheckSockets()
 	s.logger.Info("security key removed", "credential", removed.Name, "origin", scope.origin, "remote", r.RemoteAddr)
 	writeAuthJSON(w, map[string]any{"removed": true, "name": removed.Name})
 }
@@ -765,9 +882,16 @@ func (s *Server) serveLogout(w http.ResponseWriter, r *http.Request) {
 	if !s.authMutationReady(w, r) {
 		return
 	}
+	if cookie, err := r.Cookie(authSessionCookie); err == nil {
+		s.auth.revokeToken(authTokenSession, cookie.Value)
+	}
+	if cookie, err := r.Cookie(authStepUpCookie); err == nil {
+		s.auth.revokeToken(authTokenStepUp, cookie.Value)
+	}
 	scope, _ := s.authScopeFor(r)
 	http.SetCookie(w, authCookie(authSessionCookie, "", 0, scope.secure))
 	http.SetCookie(w, authCookie(authStepUpCookie, "", 0, scope.secure))
+	s.recheckSockets()
 	w.WriteHeader(http.StatusNoContent)
 }
 

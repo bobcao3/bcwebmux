@@ -44,8 +44,20 @@ const (
 	authRefreshInterval = time.Second
 	// authChallengeTTL bounds how long a begun ceremony can be finished.
 	authChallengeTTL = 5 * time.Minute
-	// authChallengeLimit bounds pending ceremonies; the oldest is evicted.
+	// authChallengeLimit bounds pending ceremonies per pool; the oldest is evicted.
 	authChallengeLimit = 64
+	// authLoginSourceChallengeLimit caps how many pending unauthenticated login
+	// challenges one client source may hold, preventing a single client from
+	// evicting another operator's in-flight login ceremony.
+	authLoginSourceChallengeLimit = 4
+	// authLoginBeginWindow and authLoginBeginMaxPerSource bound unauthenticated
+	// POST /auth/login/begin calls per source IP.
+	authLoginBeginWindow       = time.Minute
+	authLoginBeginMaxPerSource = 12
+	// authLimiterMaxSources bounds per-source rate limiter memory via LRU eviction.
+	authLimiterMaxSources = 1024
+	// authRevokedTokenLimit bounds in-memory logged-out token IDs.
+	authRevokedTokenLimit = 4096
 	// authSessionTTLDefault is the browser session lifetime when unset.
 	authSessionTTLDefault = 7 * 24 * time.Hour
 	// authSessionMaxAgeDefault bounds a session across renewals when
@@ -107,6 +119,9 @@ type authState struct {
 	// removing the app revokes them even when a security key keeps the signing
 	// key alive and the app is enrolled again afterwards.
 	TOTPGeneration uint64 `json:"totpGeneration,omitempty"`
+	// LimiterReset is written by `bcwebmux-server auth unlock` on the host;
+	// the running server clears active rate limiters when it advances.
+	LimiterReset time.Time `json:"limiterReset,omitempty"`
 }
 
 // authChallenge is a ceremony that has begun but not finished. Session data is
@@ -116,6 +131,7 @@ type authChallenge struct {
 	kind    string
 	rpID    string
 	name    string
+	source  string
 	session webauthn.SessionData
 	expires time.Time
 }
@@ -125,6 +141,8 @@ var errCredentialEnrolled = errors.New("this security key is already enrolled")
 
 type authToken struct {
 	Version int `json:"v"`
+	// ID uniquely identifies a login chain so logout can revoke it server-side.
+	ID string `json:"jti,omitempty"`
 	// Factor is what the session was issued to: the authenticator app or one
 	// security key. A session is only valid while that factor is still
 	// enrolled, which is how removing a factor revokes its sessions.
@@ -156,19 +174,40 @@ type authManager struct {
 	state      authState
 	loadedAt   time.Time
 	loadedSize int64
+	loadedID   fileID
 	checkedAt  time.Time
 	// unreadable records why the file could not be used last time, so a
 	// running server can report it without failing every request.
 	unreadable error
-	challenges map[string]*authChallenge
-	webauthns  map[string]*webauthn.WebAuthn
+	// challenges holds unauthenticated login ceremonies; privChallenges holds
+	// authenticated step-up and registration ceremonies so unauthenticated
+	// traffic can never evict an authenticated ceremony.
+	challenges     map[string]*authChallenge
+	privChallenges map[string]*authChallenge
+	webauthns      map[string]*webauthn.WebAuthn
+	revokedTokens  map[string]int64
+	loginBeginHits map[string]*loginBeginLimiter
 
-	// TOTP attempt limiter. Kept in memory: every rejected code must not touch
-	// the disk, and a restart clearing the backoff costs an attacker the
-	// process anyway.
-	totpFailures    int
-	totpLockedUntil time.Time
-	totpLastFailure time.Time
+	// Two-tier TOTP attempt limiter: per-source backoff plus a global ceiling,
+	// clearable via `bcwebmux-server auth unlock` (state.LimiterReset).
+	totpSources            map[string]*totpSourceLimiter
+	totpGlobalFailures     []time.Time
+	totpGlobalLockedUntil  time.Time
+	totpGlobalLocked       bool
+	totpGlobalBackoffCount int
+	limiterResetAt         time.Time
+}
+
+type loginBeginLimiter struct {
+	hits     []time.Time
+	lastSeen time.Time
+}
+
+type totpSourceLimiter struct {
+	failures    int
+	lockedUntil time.Time
+	lastFailure time.Time
+	lastSeen    time.Time
 }
 
 const (
@@ -188,16 +227,23 @@ func newAuthManager(path string, ttl time.Duration, origins []string, logger *sl
 	}
 	manager := &authManager{
 		path: path, ttl: ttl, maxAge: authSessionMaxAgeDefault, origins: append([]string(nil), origins...), logger: logger,
-		now: time.Now, challenges: map[string]*authChallenge{}, webauthns: map[string]*webauthn.WebAuthn{},
+		now: time.Now,
+		challenges:     map[string]*authChallenge{},
+		privChallenges: map[string]*authChallenge{},
+		webauthns:      map[string]*webauthn.WebAuthn{},
+		revokedTokens:  map[string]int64{},
+		loginBeginHits: map[string]*loginBeginLimiter{},
+		totpSources:    map[string]*totpSourceLimiter{},
 	}
 	state, err := loadAuthState(path, logger)
 	if err != nil {
 		return nil, err
 	}
 	manager.state = state
+	manager.limiterResetAt = state.LimiterReset
 	manager.checkedAt = manager.now()
 	if info, err := os.Stat(path); err == nil {
-		manager.loadedAt, manager.loadedSize = info.ModTime(), info.Size()
+		manager.loadedAt, manager.loadedSize, manager.loadedID = info.ModTime(), info.Size(), fileIdentity(info)
 	}
 	return manager, nil
 }
@@ -315,6 +361,10 @@ func (m *authManager) webauthnFor(rpID string) (*webauthn.WebAuthn, error) {
 }
 
 func (m *authManager) beginChallenge(kind, rpID, name string, session *webauthn.SessionData) error {
+	return m.beginChallengeFor(kind, rpID, name, "", session)
+}
+
+func (m *authManager) beginChallengeFor(kind, rpID, name, source string, session *webauthn.SessionData) error {
 	if session == nil || len(session.Challenge) <= 16 {
 		return errors.New("ceremony challenge is missing")
 	}
@@ -323,24 +373,89 @@ func (m *authManager) beginChallenge(kind, rpID, name string, session *webauthn.
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for key, pending := range m.challenges {
+	pool := m.privChallenges
+	if kind == authKindLogin {
+		pool = m.challenges
+	}
+	for existingKey, pending := range pool {
 		if !now.Before(pending.expires) {
-			delete(m.challenges, key)
+			delete(pool, existingKey)
+		}
+	}
+	// Prevent a single unauthenticated source from filling the login challenge
+	// table and evicting other clients' in-flight ceremonies.
+	if kind == authKindLogin && source != "" {
+		sourceCount := 0
+		oldestSource, oldestSourceExpiry := "", time.Time{}
+		for existingKey, pending := range pool {
+			if pending.source != source {
+				continue
+			}
+			sourceCount++
+			if oldestSource == "" || pending.expires.Before(oldestSourceExpiry) {
+				oldestSource, oldestSourceExpiry = existingKey, pending.expires
+			}
+		}
+		if sourceCount >= authLoginSourceChallengeLimit && oldestSource != "" {
+			delete(pool, oldestSource)
 		}
 	}
 	// Bound memory: evict the ceremony closest to expiry instead of refusing
 	// new logins when a client abandons many ceremonies.
-	for len(m.challenges) >= authChallengeLimit {
+	for len(pool) >= authChallengeLimit {
 		oldest, oldestExpiry := "", time.Time{}
-		for key, pending := range m.challenges {
+		for existingKey, pending := range pool {
 			if oldest == "" || pending.expires.Before(oldestExpiry) {
-				oldest, oldestExpiry = key, pending.expires
+				oldest, oldestExpiry = existingKey, pending.expires
 			}
 		}
-		delete(m.challenges, oldest)
+		delete(pool, oldest)
 	}
-	m.challenges[key] = &authChallenge{kind: kind, rpID: rpID, name: name, session: *session, expires: now.Add(authChallengeTTL)}
+	pool[key] = &authChallenge{kind: kind, rpID: rpID, name: name, source: source, session: *session, expires: now.Add(authChallengeTTL)}
 	return nil
+}
+
+// allowLoginBegin rate-limits unauthenticated POST /auth/login/begin calls per
+// client source so one remote actor cannot churn the login challenge pool.
+func (m *authManager) allowLoginBegin(source string, now time.Time) (bool, time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reloadLocked(false)
+	cutoff := now.Add(-authLoginBeginWindow)
+	entry := m.loginBeginHits[source]
+	if entry == nil {
+		if len(m.loginBeginHits) >= authLimiterMaxSources {
+			evictKey := ""
+			var oldest time.Time
+			for k, v := range m.loginBeginHits {
+				if evictKey == "" || v.lastSeen.Before(oldest) {
+					evictKey, oldest = k, v.lastSeen
+				}
+			}
+			if evictKey != "" {
+				delete(m.loginBeginHits, evictKey)
+			}
+		}
+		entry = &loginBeginLimiter{}
+		m.loginBeginHits[source] = entry
+	}
+	entry.lastSeen = now
+	kept := entry.hits[:0]
+	for _, ts := range entry.hits {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	entry.hits = kept
+	if len(entry.hits) >= authLoginBeginMaxPerSource {
+		retry := entry.hits[0].Add(authLoginBeginWindow).Sub(now)
+		if retry < time.Second {
+			retry = time.Second
+		}
+		return false, retry
+	}
+	entry.hits = append(entry.hits, now)
+	return true, 0
 }
 
 // challengeKey normalizes a base64url challenge so lookups match whether or
@@ -401,11 +516,15 @@ func (m *authManager) takeChallenge(kind, rpID, challenge string) (*authChalleng
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	pending := m.challenges[key]
+	pool := m.privChallenges
+	if kind == authKindLogin {
+		pool = m.challenges
+	}
+	pending := pool[key]
 	if pending == nil {
 		return nil, false
 	}
-	delete(m.challenges, key)
+	delete(pool, key)
 	if pending.kind != kind || pending.rpID != rpID || !now.Before(pending.expires) {
 		return nil, false
 	}
@@ -483,23 +602,55 @@ func (m *authManager) removeCredential(id []byte) (authCredential, bool, error) 
 }
 
 // removeAll drops every factor, not just the keys, and resets the file.
-func (m *authManager) removeAll() ([]authCredential, error) {
+func (m *authManager) removeAll() ([]authCredential, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var removed []authCredential
+	var removedTOTP bool
 	err := m.updateLocked(func(state *authState) (bool, error) {
-		if len(state.Credentials) == 0 {
+		if len(state.Credentials) == 0 && state.TOTP == nil {
 			return false, nil
 		}
 		removed = state.Credentials
+		if state.TOTP != nil {
+			removedTOTP = true
+			state.TOTP = nil
+			state.TOTPGeneration++
+		}
 		state.Credentials, state.SessionSecret, state.UserHandle = nil, nil, nil
-		state.TOTP = nil
 		return true, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return removed, nil
+	return removed, removedTOTP, nil
+}
+
+// unlockLimiters writes a fresh LimiterReset timestamp into the state file so
+// a running server clears active authentication rate limiters on its next
+// refresh (within one second).
+func (m *authManager) unlockLimiters() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now().UTC()
+	return m.updateLocked(func(state *authState) (bool, error) {
+		if !now.After(state.LimiterReset) {
+			now = state.LimiterReset.Add(time.Nanosecond)
+		}
+		state.LimiterReset = now
+		m.resetLimitersLocked(now)
+		return true, nil
+	})
+}
+
+func (m *authManager) resetLimitersLocked(at time.Time) {
+	m.totpSources = map[string]*totpSourceLimiter{}
+	m.totpGlobalFailures = nil
+	m.totpGlobalLockedUntil = time.Time{}
+	m.totpGlobalLocked = false
+	m.totpGlobalBackoffCount = 0
+	m.loginBeginHits = map[string]*loginBeginLimiter{}
+	m.limiterResetAt = at
 }
 
 // lookupAny finds one credential by its full identifier or an unambiguous
@@ -592,14 +743,15 @@ func (m *authManager) reloadLocked(force bool) {
 		if len(m.state.Credentials) > 0 || m.state.TOTP != nil {
 			m.logger.Warn("authentication state file removed; enrollment required", "path", m.path)
 		}
-		m.state, m.loadedAt, m.loadedSize, m.unreadable = authState{}, time.Time{}, 0, nil
+		m.state, m.loadedAt, m.loadedSize, m.loadedID, m.unreadable = authState{}, time.Time{}, 0, fileID{}, nil
 		return
 	}
 	if err != nil {
 		m.noteUnreadable(fmt.Errorf("stat authentication state: %w", err))
 		return
 	}
-	if !m.loadedAt.IsZero() && info.ModTime().Equal(m.loadedAt) && info.Size() == m.loadedSize {
+	id := fileIdentity(info)
+	if !m.loadedAt.IsZero() && info.ModTime().Equal(m.loadedAt) && info.Size() == m.loadedSize && id == m.loadedID {
 		return
 	}
 	state, err := loadAuthState(m.path, m.logger)
@@ -609,10 +761,14 @@ func (m *authManager) reloadLocked(force bool) {
 		m.noteUnreadable(err)
 		return
 	}
-	if !info.ModTime().Equal(m.loadedAt) && !m.loadedAt.IsZero() {
+	if !m.loadedAt.IsZero() && (!info.ModTime().Equal(m.loadedAt) || info.Size() != m.loadedSize || id != m.loadedID) {
 		m.logger.Info("authentication state reloaded", "path", m.path, "credentials", len(state.Credentials))
 	}
-	m.state, m.loadedAt, m.loadedSize = state, info.ModTime(), info.Size()
+	if !state.LimiterReset.IsZero() && state.LimiterReset.After(m.limiterResetAt) {
+		m.resetLimitersLocked(state.LimiterReset)
+		m.logger.Info("authentication rate limiters cleared by host unlock", "path", m.path)
+	}
+	m.state, m.loadedAt, m.loadedSize, m.loadedID = state, info.ModTime(), info.Size(), id
 	m.webauthns = map[string]*webauthn.WebAuthn{}
 	if m.unreadable != nil {
 		m.logger.Info("authentication state recovered", "path", m.path)
@@ -653,7 +809,7 @@ func (m *authManager) updateLocked(mutate func(state *authState) (bool, error)) 
 	if !changed {
 		m.state = state
 		if info, err := os.Stat(m.path); err == nil {
-			m.loadedAt, m.loadedSize = info.ModTime(), info.Size()
+			m.loadedAt, m.loadedSize, m.loadedID = info.ModTime(), info.Size(), fileIdentity(info)
 		}
 		return nil
 	}
@@ -667,7 +823,7 @@ func (m *authManager) updateLocked(mutate func(state *authState) (bool, error)) 
 	}
 	m.state = state
 	if info, err := os.Stat(m.path); err == nil {
-		m.loadedAt, m.loadedSize = info.ModTime(), info.Size()
+		m.loadedAt, m.loadedSize, m.loadedID = info.ModTime(), info.Size(), fileIdentity(info)
 	}
 	return nil
 }
@@ -686,7 +842,7 @@ func loadAuthState(path string, logger *slog.Logger) (authState, error) {
 			return authState{}, fmt.Errorf("authentication state %s is larger than %d bytes", path, authFileMaxBytes)
 		}
 		if info.Mode().Perm()&0o077 != 0 {
-			logger.Warn("authentication state is readable by other users", "path", path, "mode", info.Mode().Perm().String())
+			return authState{}, fmt.Errorf("authentication state %s has insecure permissions %04o; expected 0600", path, info.Mode().Perm())
 		}
 	}
 	var state authState
@@ -800,7 +956,7 @@ func (m *authManager) issueToken(kind, factor, rpID string, credentialID []byte)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reloadLocked(false)
-	value, _, err := m.signTokenLocked(kind, factor, rpID, credentialID, 0)
+	value, _, err := m.signTokenLocked(kind, factor, rpID, credentialID, 0, "")
 	return value, err
 }
 
@@ -809,9 +965,8 @@ func (m *authManager) issueToken(kind, factor, rpID string, credentialID []byte)
 var errSessionLifetimeExhausted = errors.New("session has reached its absolute lifetime")
 
 // renewToken re-signs a verified session with a fresh expiry. The first
-// sign-in time is carried over, so renewals cannot push a session past the
-// absolute lifetime measured from it. The returned duration is the new cookie
-// lifetime, which shrinks as that deadline approaches.
+// sign-in time and token ID are carried over, so renewals cannot push a
+// session past the absolute lifetime and logging out revokes the entire chain.
 func (m *authManager) renewToken(value string) (string, time.Duration, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -821,13 +976,20 @@ func (m *authManager) renewToken(value string) (string, time.Duration, error) {
 		return "", 0, errors.New("session is no longer valid")
 	}
 	credentialID, _ := token.credentialID()
-	return m.signTokenLocked(authTokenSession, token.Factor, token.RPID, credentialID, token.First)
+	return m.signTokenLocked(authTokenSession, token.Factor, token.RPID, credentialID, token.First, token.ID)
 }
 
-func (m *authManager) signTokenLocked(kind, factor, rpID string, credentialID []byte, first int64) (string, time.Duration, error) {
+func (m *authManager) signTokenLocked(kind, factor, rpID string, credentialID []byte, first int64, tokenID string) (string, time.Duration, error) {
 	secret := m.state.SessionSecret
 	if len(secret) == 0 {
 		return "", 0, errors.New("authentication state has no session secret")
+	}
+	if tokenID == "" {
+		rawID, err := randomBytes(16)
+		if err != nil {
+			return "", 0, err
+		}
+		tokenID = base64.RawURLEncoding.EncodeToString(rawID)
 	}
 	ttl := m.ttl
 	if kind == authTokenStepUp {
@@ -847,7 +1009,7 @@ func (m *authManager) signTokenLocked(kind, factor, rpID string, credentialID []
 		}
 	}
 	token := authToken{
-		Version: 1, Factor: factor, RPID: rpID, CredID: base64.RawURLEncoding.EncodeToString(credentialID),
+		Version: 1, ID: tokenID, Factor: factor, RPID: rpID, CredID: base64.RawURLEncoding.EncodeToString(credentialID),
 		Issued: now, Expires: expires, First: first,
 	}
 	if factor == authFactorTOTP {
@@ -859,6 +1021,45 @@ func (m *authManager) signTokenLocked(kind, factor, rpID string, credentialID []
 	}
 	payload := base64.RawURLEncoding.EncodeToString(encoded)
 	return payload + "." + signAuthToken(secret, kind, payload), time.Duration(expires-now) * time.Second, nil
+}
+
+// revokeToken marks a verified token's ID as logged out so neither it nor any
+// renewed copy in its chain is accepted again.
+func (m *authManager) revokeToken(kind, value string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reloadLocked(false)
+	token, ok := m.verifyTokenLocked(kind, value)
+	if !ok || token.ID == "" {
+		return false
+	}
+	now := m.now().Unix()
+	for id, exp := range m.revokedTokens {
+		if exp <= now {
+			delete(m.revokedTokens, id)
+		}
+	}
+	deadline := token.Expires
+	if kind == authTokenSession && m.maxAge > 0 {
+		if maxDeadline := token.First + int64(m.maxAge.Seconds()); maxDeadline > deadline {
+			deadline = maxDeadline
+		}
+	}
+	for len(m.revokedTokens) >= authRevokedTokenLimit {
+		evictID := ""
+		var soonest int64
+		for id, exp := range m.revokedTokens {
+			if evictID == "" || exp < soonest {
+				evictID, soonest = id, exp
+			}
+		}
+		if evictID == "" {
+			break
+		}
+		delete(m.revokedTokens, evictID)
+	}
+	m.revokedTokens[token.ID] = deadline
+	return true
 }
 
 func (m *authManager) verifyToken(kind, value string) (authToken, bool) {
@@ -895,6 +1096,11 @@ func (m *authManager) verifyTokenLocked(kind, value string) (authToken, bool) {
 	now := m.now().Unix()
 	if token.Version != 1 || !token.consistent() || token.Expires <= now {
 		return authToken{}, false
+	}
+	if token.ID != "" {
+		if exp, revoked := m.revokedTokens[token.ID]; revoked && exp > now {
+			return authToken{}, false
+		}
 	}
 	if token.First == 0 {
 		// Tokens signed before renewals carried a first sign-in time started

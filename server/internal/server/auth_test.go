@@ -512,7 +512,7 @@ func TestAuthRemovalWinsOverAnInFlightLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := removing.removeAll(); err != nil {
+	if _, _, err := removing.removeAll(); err != nil {
 		t.Fatal(err)
 	}
 	// The in-flight login must not write its stale snapshot back over the reset.
@@ -997,7 +997,7 @@ func TestAuthStateFileReloadsWhileServing(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	cookie := login(t, serving, authenticator, 1)
-	if _, err := manager.removeAll(); err != nil {
+	if _, _, err := manager.removeAll(); err != nil {
 		t.Fatal(err)
 	}
 	deadline = time.Now().Add(5 * time.Second)

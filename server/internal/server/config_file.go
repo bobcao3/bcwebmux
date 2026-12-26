@@ -62,6 +62,7 @@ func loadConfig(cfg *Config, explicit string) error {
 			MetadataFile      *string  `toml:"metadata-file"`
 			AuthSessionTTL    *string  `toml:"auth-session-ttl"`
 			AuthSessionMaxAge *string  `toml:"auth-session-max-age"`
+			TrustedProxies    []string `toml:"trusted-proxies"`
 			FileServiceURL    *string  `toml:"file-service-url"`
 			FileServicePrefix *string  `toml:"file-service-prefix"`
 		}
@@ -166,6 +167,9 @@ func loadConfig(cfg *Config, explicit string) error {
 				return fmt.Errorf("config %s: invalid auth-session-max-age %q", path, *file.AuthSessionMaxAge)
 			}
 			cfg.AuthSessionMaxAge = maxAge
+		}
+		if file.TrustedProxies != nil {
+			cfg.TrustedProxies = file.TrustedProxies
 		}
 		if file.FileServiceURL != nil {
 			cfg.FileServiceURL = *file.FileServiceURL

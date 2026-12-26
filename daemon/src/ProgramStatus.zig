@@ -13,7 +13,9 @@ pub const Summary = struct {
 };
 
 const Record = struct {
-    id: [128]u8 = undefined,
+    const max_id_len = 128;
+
+    id: [max_id_len]u8 = undefined,
     id_len: u8,
     status: Summary,
 
@@ -38,6 +40,7 @@ pub fn summary(self: *const Self) ?Summary {
 pub fn update(self: *Self, report: Protocol.Report) bool {
     const before = self.summary();
     const id = report.readOption(.id) orelse "";
+    if (id.len > Record.max_id_len) return false;
     var index: usize = 0;
     while (index < self.len) {
         const stored_id = self.records[index].idSlice();
@@ -134,4 +137,13 @@ test "record capacity evicts the least recently updated ID and command completio
     try std.testing.expectEqual(Protocol.State.@"error", status.summary().?.state);
     _ = status.finishCommand();
     try std.testing.expectEqual(Protocol.State.@"error", status.summary().?.state);
+}
+
+test "oversize program status ID is ignored without crashing" {
+    var status: Self = .{};
+    var long_id: [203]u8 = @splat('a');
+    long_id[0..3].* = "id=".*;
+    try std.testing.expect(!status.update(.{ .state = .working, .data = &long_id }));
+    try std.testing.expectEqual(@as(usize, 0), status.len);
+    try std.testing.expectEqual(@as(?Summary, null), status.summary());
 }

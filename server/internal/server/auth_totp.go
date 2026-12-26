@@ -39,6 +39,9 @@ const (
 	// totpFailureWindow forgets old failures so today's typo does not count
 	// against tomorrow's sign-in.
 	totpFailureWindow = time.Hour
+	// totpGlobalMaxFailuresPerHour triggers the global tier when distributed
+	// sources exceed 60 rejected codes in an hour.
+	totpGlobalMaxFailuresPerHour = 60
 )
 
 type authTOTP struct {
@@ -122,6 +125,10 @@ func totpCode(factor authTOTP, step int64) (string, error) {
 // verifyTOTP is the only door a code gets in through, and it consumes the time
 // step under the file lock, so a replay loses even against a second server.
 func (m *authManager) verifyTOTP(kind, code string, now time.Time) (string, totpOutcome) {
+	return m.verifyTOTPForSource(kind, "", code, now)
+}
+
+func (m *authManager) verifyTOTPForSource(kind, source, code string, now time.Time) (string, totpOutcome) {
 	trimmed := strings.Map(func(r rune) rune {
 		if r == ' ' || r == '-' {
 			return -1
@@ -136,14 +143,25 @@ func (m *authManager) verifyTOTP(kind, code string, now time.Time) (string, totp
 	if factor == nil {
 		return "", totpUnenrolled
 	}
-	if now.Before(m.totpLockedUntil) {
+	m.pruneGlobalTOTPFailuresLocked(now)
+	if m.totpGlobalLocked && !now.Before(m.totpGlobalLockedUntil) && len(m.totpGlobalFailures) <= totpGlobalMaxFailuresPerHour {
+		m.totpGlobalLocked = false
+		m.totpGlobalBackoffCount = 0
+		m.logger.Info("totp global limiter released")
+	}
+	if now.Before(m.totpGlobalLockedUntil) {
 		return "", totpLocked
 	}
-	if !m.totpLastFailure.IsZero() && now.Sub(m.totpLastFailure) > totpFailureWindow {
-		m.totpFailures = 0
+	if entry := m.totpSources[source]; entry != nil {
+		if now.Before(entry.lockedUntil) {
+			return "", totpLocked
+		}
+		if !entry.lastFailure.IsZero() && now.Sub(entry.lastFailure) > totpFailureWindow {
+			entry.failures = 0
+		}
 	}
 	if len(trimmed) != factor.Digits {
-		m.recordTOTPFailure(now)
+		m.recordTOTPFailureLocked(source, now)
 		return "", totpRejected
 	}
 	step := now.Unix() / int64(factor.Period)
@@ -159,7 +177,7 @@ func (m *authManager) verifyTOTP(kind, code string, now time.Time) (string, totp
 		}
 	}
 	if matched < 0 {
-		m.recordTOTPFailure(now)
+		m.recordTOTPFailureLocked(source, now)
 		return "", totpRejected
 	}
 	if matched <= factor.LastStep {
@@ -190,8 +208,8 @@ func (m *authManager) verifyTOTP(kind, code string, now time.Time) (string, totp
 	if outcome != totpAccepted {
 		return "", outcome
 	}
-	m.totpFailures, m.totpLockedUntil, m.totpLastFailure = 0, time.Time{}, time.Time{}
-	value, _, err := m.signTokenLocked(kind, authFactorTOTP, "", nil, 0)
+	delete(m.totpSources, source)
+	value, _, err := m.signTokenLocked(kind, authFactorTOTP, "", nil, 0, "")
 	if err != nil {
 		return "", totpBroken
 	}
@@ -229,29 +247,82 @@ func verifyTOTPCode(factor authTOTP, code string, now time.Time) totpOutcome {
 	return totpRejected
 }
 
-// recordTOTPFailure backs off after repeated bad codes, and the backoff is
-// capped so a remote attacker cannot lock the operator out indefinitely.
-func (m *authManager) recordTOTPFailure(now time.Time) {
-	m.totpFailures++
-	m.totpLastFailure = now
-	if m.totpFailures < totpFailuresBeforeLockout {
-		return
+func (m *authManager) pruneGlobalTOTPFailuresLocked(now time.Time) {
+	cutoff := now.Add(-totpFailureWindow)
+	kept := m.totpGlobalFailures[:0]
+	for _, ts := range m.totpGlobalFailures {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
 	}
-	backoff := totpLockoutBase << uint(m.totpFailures-totpFailuresBeforeLockout)
-	if backoff > totpLockoutMax || backoff <= 0 {
-		backoff = totpLockoutMax
+	m.totpGlobalFailures = kept
+}
+
+// recordTOTPFailureLocked applies per-source backoff plus a global ceiling so
+// one abusive IP cannot lock out the operator while distributed guessing stays bounded.
+func (m *authManager) recordTOTPFailureLocked(source string, now time.Time) {
+	entry := m.totpSources[source]
+	if entry == nil {
+		if len(m.totpSources) >= authLimiterMaxSources {
+			evictKey := ""
+			var oldest time.Time
+			for k, v := range m.totpSources {
+				if evictKey == "" || v.lastSeen.Before(oldest) {
+					evictKey, oldest = k, v.lastSeen
+				}
+			}
+			if evictKey != "" {
+				delete(m.totpSources, evictKey)
+			}
+		}
+		entry = &totpSourceLimiter{}
+		m.totpSources[source] = entry
 	}
-	m.totpLockedUntil = now.Add(backoff)
-	m.logger.Warn("totp code rejected repeatedly", "failures", m.totpFailures, "locked_for", backoff.String())
+	entry.failures++
+	entry.lastFailure = now
+	entry.lastSeen = now
+	if entry.failures >= totpFailuresBeforeLockout {
+		backoff := totpLockoutBase << uint(entry.failures-totpFailuresBeforeLockout)
+		if backoff > totpLockoutMax || backoff <= 0 {
+			backoff = totpLockoutMax
+		}
+		entry.lockedUntil = now.Add(backoff)
+		m.logger.Warn("totp code rejected repeatedly", "source", source, "failures", entry.failures, "locked_for", backoff.String())
+	}
+
+	m.pruneGlobalTOTPFailuresLocked(now)
+	m.totpGlobalFailures = append(m.totpGlobalFailures, now)
+	if len(m.totpGlobalFailures) > totpGlobalMaxFailuresPerHour {
+		backoff := totpLockoutBase << uint(m.totpGlobalBackoffCount)
+		if backoff > totpLockoutMax || backoff <= 0 {
+			backoff = totpLockoutMax
+		}
+		m.totpGlobalBackoffCount++
+		m.totpGlobalLockedUntil = now.Add(backoff)
+		if !m.totpGlobalLocked {
+			m.totpGlobalLocked = true
+			m.logger.Warn("totp global limiter engaged", "distinct_sources", len(m.totpSources), "failures_last_hour", len(m.totpGlobalFailures), "locked_for", backoff.String())
+		}
+	}
 }
 
 func (m *authManager) totpLockRemaining(now time.Time) time.Duration {
+	return m.totpLockRemainingForSource("", now)
+}
+
+func (m *authManager) totpLockRemainingForSource(source string, now time.Time) time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !now.Before(m.totpLockedUntil) {
-		return 0
+	var remaining time.Duration
+	if now.Before(m.totpGlobalLockedUntil) {
+		remaining = m.totpGlobalLockedUntil.Sub(now)
 	}
-	return m.totpLockedUntil.Sub(now)
+	if entry := m.totpSources[source]; entry != nil && now.Before(entry.lockedUntil) {
+		if d := entry.lockedUntil.Sub(now); d > remaining {
+			remaining = d
+		}
+	}
+	return remaining
 }
 
 func (m *authManager) totpFactor() (authTOTP, bool) {
@@ -304,7 +375,7 @@ func (m *authManager) enrollTOTP(factor authTOTP, code string, now time.Time) (a
 	if err != nil {
 		return authTOTP{}, err
 	}
-	m.totpFailures, m.totpLockedUntil, m.totpLastFailure = 0, time.Time{}, time.Time{}
+	m.resetLimitersLocked(m.limiterResetAt)
 	return factor, nil
 }
 

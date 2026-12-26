@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -67,7 +68,10 @@ type Config struct {
 	// AuthSessionMaxAge is the absolute browser session lifetime: renewals
 	// extend a session, but never past this long after its first sign-in.
 	AuthSessionMaxAge time.Duration
-	EmbeddedAssets    fs.FS
+	// TrustedProxies lists proxy IPs or CIDRs whose forwarded client IP headers
+	// (CF-Connecting-IP / X-Forwarded-For) may key authentication rate limiters.
+	TrustedProxies []string
+	EmbeddedAssets fs.FS
 	Engine            daemon.Engine
 	Logger            *slog.Logger
 }
@@ -98,9 +102,16 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 	flags.StringVar(&cfg.MetadataFile, "metadata-file", "", "session metadata state file")
 	flags.DurationVar(&cfg.AuthSessionTTL, "auth-session-ttl", 0, "browser login session lifetime (default 168h)")
 	flags.DurationVar(&cfg.AuthSessionMaxAge, "auth-session-max-age", 0, "absolute browser login lifetime across renewals (default 720h)")
-	var origins, listens []string
+	var origins, listens, trustedProxies []string
 	var configPath string
 	flags.StringVar(&configPath, "config", "", "TOML config file")
+	flags.Func("trusted-proxy", "repeatable trusted reverse-proxy IP or CIDR for auth rate limiting", func(v string) error {
+		if v == "" {
+			return errors.New("empty trusted-proxy")
+		}
+		trustedProxies = append(trustedProxies, v)
+		return nil
+	})
 	flags.Func("listen", "repeatable bind HOST[:PORT] | IP | CIDR", func(v string) error {
 		if v == "" {
 			return errors.New("empty listen")
@@ -133,7 +144,7 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 	}
 	var emptyOption string
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name != "listen" && f.Name != "origin" && f.Value.String() == "" {
+		if f.Name != "listen" && f.Name != "origin" && f.Name != "trusted-proxy" && f.Value.String() == "" {
 			emptyOption = f.Name
 		}
 	})
@@ -193,6 +204,9 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 	if len(listens) > 0 {
 		cfg.Listen = listens
 	}
+	if len(trustedProxies) > 0 {
+		cfg.TrustedProxies = trustedProxies
+	}
 	if len(origins) > 0 {
 		cfg.Origin = origins[0]
 		cfg.Origins = origins[1:]
@@ -215,7 +229,10 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 			return Config{}, false, err
 		}
 		if !ok {
-			return Config{}, false, errors.New("no port: pass --listen HOST:PORT or an origin with a port")
+			if validateListeners {
+				return Config{}, false, errors.New("no port: pass --listen HOST:PORT or an origin with a port")
+			}
+			port = 0
 		}
 		cfg.Port = port
 	}
@@ -258,6 +275,9 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 		return Config{}, false, fmt.Errorf("invalid session maximum age %s", cfg.AuthSessionMaxAge)
 	}
 	if err := validateSessionLifetimes(cfg.AuthSessionTTL, cfg.AuthSessionMaxAge); err != nil {
+		return Config{}, false, err
+	}
+	if _, err := parseTrustedProxies(cfg.TrustedProxies); err != nil {
 		return Config{}, false, err
 	}
 	if cfg.AuthFile == "" {
@@ -494,6 +514,8 @@ func Usage(program string) string {
 		"  --auth-session-max-age DURATION\n"+
 		"                               absolute login lifetime across renewals\n"+
 		"                               (default: 720h)\n"+
+		"  --trusted-proxy IP|CIDR      proxy address whose forwarded client IP keys\n"+
+		"                               auth rate limiters (repeatable)\n"+
 		"  Session options such as --shell and --max-sessions belong to\n"+
 		"  bcwebmux-sessiond, not the web frontend.\n"+
 		"  --file-service-url URL        local file service for file:// links, with\n"+
@@ -506,7 +528,9 @@ func Usage(program string) string {
 		"  auth list\n"+
 		"      list enrolled factors\n"+
 		"  auth remove [--totp | --id ID | --all]\n"+
-		"      remove an enrolled factor\n",
+		"      remove an enrolled factor\n"+
+		"  auth unlock\n"+
+		"      clear active authentication rate limiters on the running server\n",
 		name, name, name)
 }
 
@@ -514,15 +538,39 @@ func Usage(program string) string {
 // XDG state directory so a restore or backup can treat it as machine state.
 func defaultAuthFile() string {
 	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if !filepath.IsAbs(base) {
+		if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
 			base = filepath.Join(home, ".local", "state")
+		} else {
+			return ""
 		}
 	}
-	if base == "" {
-		return ""
-	}
 	return filepath.Join(base, "bcwebmux", "auth.json")
+}
+
+func parseTrustedProxies(specs []string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(specs))
+	for _, spec := range specs {
+		trimmed := strings.TrimSpace(spec)
+		if trimmed == "" {
+			return nil, errors.New("trusted-proxy must not be empty")
+		}
+		if strings.Contains(trimmed, "/") {
+			prefix, err := netip.ParsePrefix(trimmed)
+			if err != nil {
+				return nil, fmt.Errorf("invalid trusted-proxy %q: %w", spec, err)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(trimmed)
+		if err != nil || addr.Zone() != "" {
+			return nil, fmt.Errorf("invalid trusted-proxy %q", spec)
+		}
+		unmapped := addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(unmapped, unmapped.BitLen()))
+	}
+	return prefixes, nil
 }
 
 func defaultMetadataFile() string {

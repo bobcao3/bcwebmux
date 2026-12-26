@@ -221,4 +221,37 @@ try {
   crypto.subtle.digest = digest;
 }
 
+// Plain HTTP on non-localhost VPN origins lacks crypto.subtle; finishCheckpoint
+// must still verify hashes via the pure-JS SHA-256 fallback.
+const origSubtle = crypto.subtle;
+try {
+  const payload = new TextEncoder().encode("plain-http-vpn-checkpoint-verification");
+  const expectedHash = new Uint8Array(await origSubtle.digest("SHA-256", payload));
+  Object.defineProperty(crypto, "subtle", {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+  const plainRecord = {
+    active: true,
+    accepted: true,
+    attempt: { cancel: new AbortController(), retired: false },
+    checkpoint: payload,
+    checkpointOffset: payload.byteLength,
+    checkpointEventSeq: 12n,
+    checkpointOutputOffset: 34n,
+    checkpointHash: expectedHash,
+  };
+  const verified = await finishCheckpoint(plainRecord, { payload: expectedHash });
+  assert.ok(verified, "finishCheckpoint succeeded without crypto.subtle");
+  assert.equal(verified.eventSeq, 12n);
+  assert.equal(verified.outputOffset, 34n);
+} finally {
+  Object.defineProperty(crypto, "subtle", {
+    value: origSubtle,
+    configurable: true,
+    writable: true,
+  });
+}
+
 console.log(JSON.stringify({ sessionCheckpointContract: "ok", bytes: totalBytes }));

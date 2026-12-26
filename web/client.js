@@ -586,6 +586,12 @@ const terminal = new Terminal({
     composition,
   },
   inputDebug: query.has("input-debug"),
+  clipboardWrite: (text) => {
+    if (!settings.osc52ClipboardWrite) return Promise.resolve();
+    const write = navigator.clipboard?.writeText?.bind(navigator.clipboard);
+    if (typeof write !== "function") return Promise.reject(new Error("clipboard unavailable"));
+    return write(text);
+  },
   debugElements: {
     panel: inputDebugPanel,
     log: inputDebugLog,

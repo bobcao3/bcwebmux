@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	websocketTick      = 8 * time.Millisecond
-	websocketWriteWait = 5 * time.Second
+	websocketTick           = 8 * time.Millisecond
+	websocketWriteWait      = 5 * time.Second
+	maxWebSocketConnections = 64
 )
 
 // One conservative, RTT-independent operating profile. The native ABI keeps
@@ -58,6 +59,7 @@ type socketConn struct {
 	native           daemon.Socket
 	open             func() (daemon.Socket, error)
 	authorized       func() bool
+	recheckCh        chan struct{}
 	profile          socketProfile
 	in, out          *socketMailbox
 	observations     chan probeObservation
@@ -77,7 +79,7 @@ type socketConn struct {
 
 var silentSocketLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request, sessionToken string) {
 	if r.ProtoMajor != 1 {
 		s.logger.Warn("websocket upgrade rejected", "reason", "http-version", "remote", r.RemoteAddr, "protocol", r.Proto)
 		http.Error(w, "WebSocket requires HTTP/1.1", http.StatusBadRequest)
@@ -98,6 +100,14 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	s.mu.Lock()
+	saturated := s.closing || len(s.ws) >= maxWebSocketConnections
+	s.mu.Unlock()
+	if saturated {
+		s.logger.Warn("websocket upgrade rejected", "reason", "capacity", "remote", r.RemoteAddr)
+		http.Error(w, "too many connections", http.StatusServiceUnavailable)
+		return
+	}
 	conn, err := acceptWebSocket(w, r)
 	if err != nil {
 		s.logger.Warn("websocket upgrade failed", "remote", r.RemoteAddr, "error", err)
@@ -106,17 +116,17 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	id := s.nextConn.Add(1)
 	logger := s.logger.With("component", "websocket", "connection_id", id)
-	state := &socketConn{id: id, logger: logger, remote: r.RemoteAddr, created: time.Now(), ws: conn, open: s.engine.OpenSocket, closed: make(chan struct{})}
+	state := &socketConn{id: id, logger: logger, remote: r.RemoteAddr, created: time.Now(), ws: conn, open: s.engine.OpenSocket, recheckCh: make(chan struct{}, 1), closed: make(chan struct{})}
 	if s.auth != nil {
 		scope, _ := s.authScopeFor(r)
 		state.authorized = func() bool {
-			_, ok := s.sessionFor(r, scope)
+			_, ok := s.sessionTokenValid(sessionToken, scope)
 			return ok
 		}
 	}
 	logger.Info("websocket accepted", "remote", r.RemoteAddr, "user_agent", r.UserAgent(), "origin", r.Header.Get("Origin"))
 	s.mu.Lock()
-	if s.closing {
+	if s.closing || len(s.ws) >= maxWebSocketConnections {
 		s.mu.Unlock()
 		state.closeNetwork()
 		return
@@ -212,6 +222,11 @@ func (c *socketConn) run(ctx context.Context) {
 		select {
 		case <-recheck:
 			if !c.authorized() {
+				c.retire("authentication-expired")
+				return
+			}
+		case <-c.recheckCh:
+			if c.authorized != nil && !c.authorized() {
 				c.retire("authentication-expired")
 				return
 			}
@@ -726,6 +741,16 @@ func (p *socketPolicy) observe(o probeObservation) {
 		}
 		p.pending = false
 		p.nextProbe = o.at.Add(p.profile.probeInterval)
+	}
+}
+
+func (c *socketConn) triggerRecheck() {
+	if c.recheckCh == nil {
+		return
+	}
+	select {
+	case c.recheckCh <- struct{}{}:
+	default:
 	}
 }
 

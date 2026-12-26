@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -43,6 +44,7 @@ type Server struct {
 	logger     *slog.Logger
 
 	allowAnyOrigin bool
+	trustedProxies []netip.Prefix
 
 	// fileService is what GET /api/client-config publishes; it is empty when
 	// the machine configures none.
@@ -84,6 +86,10 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("--http3 requires TLS")
 	}
 	if err := validateBindings(cfg); err != nil {
+		return nil, err
+	}
+	trustedProxies, err := parseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
 		return nil, err
 	}
 	hosts, err := cfg.resolveListeners()
@@ -184,7 +190,8 @@ func New(cfg Config) (*Server, error) {
 	result := &Server{
 		engine: cfg.Engine, layout: layout, names: names, assets: assets, listener: listener,
 		http: httpServer, origin: origin, tls: tlsEnabled, allowAnyOrigin: cfg.AllowAnyOrigin,
-		listeners: listeners, udps: udps, origins: make(map[string]bool),
+		trustedProxies: trustedProxies,
+		listeners:      listeners, udps: udps, origins: make(map[string]bool),
 		logger:      cfg.Logger,
 		fileService: fileServiceDefaults{URL: cfg.FileServiceURL, LocalPrefix: cfg.FileServicePrefix},
 		ws:          make(map[*socketConn]struct{}), shutdownDone: make(chan struct{}),
@@ -424,6 +431,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = controller.SetReadDeadline(now.Add(s.http.ReadTimeout))
 		_ = controller.SetWriteDeadline(now.Add(s.http.WriteTimeout))
 	}
+	scope, _ := s.authScopeFor(r)
+	if r.TLS != nil || (scope.origin != "" && scope.secure) {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+	}
 	if s.h3 != nil && r.TLS != nil {
 		if err := s.h3.SetQUICHeaders(w.Header()); err != nil {
 			// TCP can accept before Serve has registered the QUIC listener.
@@ -442,11 +453,12 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.serveAuthSurface(w, r) {
 		return
 	}
-	if !s.requireSession(w, r) {
+	sessionToken, ok := s.requireSession(w, r)
+	if !ok {
 		return
 	}
 	if r.URL.Path == "/ws" {
-		s.serveWebSocket(w, r)
+		s.serveWebSocket(w, r, sessionToken)
 		return
 	}
 	if r.URL.Path == "/api/client-config" {
@@ -577,6 +589,14 @@ func (s *Server) validOrigin(r *http.Request) bool {
 		return known && scope.origin == values[0]
 	}
 	return true
+}
+
+func (s *Server) recheckSockets() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for conn := range s.ws {
+		conn.triggerRecheck()
+	}
 }
 
 func isMutation(method string) bool {

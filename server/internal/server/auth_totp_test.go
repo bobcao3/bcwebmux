@@ -240,7 +240,7 @@ func TestTOTPLoginWorksAtAnIPLiteralOrigin(t *testing.T) {
 		t.Fatalf("session after factor removal = %d (%s)", response.StatusCode, body)
 	}
 	// Removing the last factor keeps the application locked.
-	if _, err := serving.auth.removeAll(); err != nil {
+	if _, _, err := serving.auth.removeAll(); err != nil {
 		t.Fatal(err)
 	}
 	response, body = serving.do(t, http.MethodGet, "/api/server", nil, nil)

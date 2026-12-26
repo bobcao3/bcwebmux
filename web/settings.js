@@ -121,6 +121,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   fontFamily: "jetbrains-mono",
   fontSize: 14,
   ligatures: true,
+  osc52ClipboardWrite: true,
   grainStrength: 4,
   glyphCacheMaxMiB: GLYPH_CACHE_MAX_MIB,
   perfMode: "simple",
@@ -336,6 +337,10 @@ function loadSettings() {
       : DEFAULT_SETTINGS.fontSize;
     const ligatures =
       typeof saved.ligatures === "boolean" ? saved.ligatures : DEFAULT_SETTINGS.ligatures;
+    const osc52ClipboardWrite =
+      typeof saved.osc52ClipboardWrite === "boolean"
+        ? saved.osc52ClipboardWrite
+        : DEFAULT_SETTINGS.osc52ClipboardWrite;
     const grainStrengthValue = Number(saved.grainStrength);
     const grainStrength = Number.isFinite(grainStrengthValue)
       ? Math.min(32, Math.max(0, Math.round(grainStrengthValue)))
@@ -368,6 +373,7 @@ function loadSettings() {
       fontFamily,
       fontSize,
       ligatures,
+      osc52ClipboardWrite,
       grainStrength,
       glyphCacheMaxMiB,
       perfMode,
@@ -394,6 +400,7 @@ function saveSettings(settings) {
         fontFamily: settings.fontFamily,
         fontSize: settings.fontSize,
         ligatures: settings.ligatures,
+        osc52ClipboardWrite: settings.osc52ClipboardWrite,
         grainStrength: settings.grainStrength,
         glyphCacheMaxMiB: settings.glyphCacheMaxMiB,
         fontFallbackVersion: settings.fontFallbackVersion,
@@ -631,6 +638,9 @@ export function initializeSettings() {
       settings.fontFallbacks[settings.fontFamily].join("\n");
     syncFontSize();
     fontSettingsForm.elements.ligatures.checked = settings.ligatures;
+    if (fontSettingsForm.elements.osc52ClipboardWrite) {
+      fontSettingsForm.elements.osc52ClipboardWrite.checked = settings.osc52ClipboardWrite;
+    }
     syncRendererControl();
     fontSettingsForm.elements.renderer.value = settings.renderer;
     for (const input of perfModeInputs) input.checked = input.value === settings.perfMode;
@@ -639,7 +649,12 @@ export function initializeSettings() {
     syncFileServiceForm();
     onOpen();
     dialog.showModal();
-    dialog.querySelector('[role="tab"][aria-selected="true"]').focus();
+    let activeTab = dialog.querySelector('[role="tab"][aria-selected="true"]');
+    if (!activeTab || activeTab.hidden) {
+      setTab("color");
+      activeTab = dialog.querySelector('[role="tab"][aria-selected="true"]');
+    }
+    activeTab?.focus();
   });
   closeButton.addEventListener("click", () => dialog.close());
   dialog.addEventListener("click", (event) => {
@@ -659,7 +674,8 @@ export function initializeSettings() {
   tablist.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+    const tabs = [...tablist.querySelectorAll('[role="tab"]:not([hidden])')];
+    if (!tabs.length) return;
     const direction = event.key === "ArrowRight" ? 1 : -1;
     const next =
       tabs[(tabs.indexOf(document.activeElement) + direction + tabs.length) % tabs.length];
@@ -682,6 +698,9 @@ export function initializeSettings() {
     settings.fontFallbacks[settings.fontFamily].join("\n");
   syncFontSize();
   fontSettingsForm.elements.ligatures.checked = settings.ligatures;
+  if (fontSettingsForm.elements.osc52ClipboardWrite) {
+    fontSettingsForm.elements.osc52ClipboardWrite.checked = settings.osc52ClipboardWrite;
+  }
   fontSettingsForm.elements.renderer.value = settings.renderer;
   syncRendererControl();
   syncGrainStrength();
@@ -744,6 +763,11 @@ export function initializeSettings() {
       }
     }
     if (!fontFamilyChanged && event.target === fontSettingsForm.elements.renderer) return;
+    if (event.target === fontSettingsForm.elements.osc52ClipboardWrite) {
+      settings.osc52ClipboardWrite = fontSettingsForm.elements.osc52ClipboardWrite.checked;
+      saveSettings(settings);
+      return;
+    }
     settings.ligatures = fontSettingsForm.elements.ligatures.checked;
     if (event.target === fontSettingsForm.elements.fontFallbacks) {
       const activeId = settings.fontFamily;
@@ -812,6 +836,9 @@ export function initializeSettings() {
     },
     get fileService() {
       return settings.fileService;
+    },
+    get osc52ClipboardWrite() {
+      return settings.osc52ClipboardWrite;
     },
     setOnChange(callback) {
       onChange = callback || (() => {});

@@ -22,6 +22,8 @@ import { repeat } from "./lib/lit-html/directives/repeat.js";
 const disarmDelayMs = 5000;
 
 export function initializeAuthSettings() {
+  const tab = document.querySelector("#settings-tab-auth");
+  const panel = document.querySelector("#settings-panel-auth");
   const list = document.querySelector("#auth-credential-list");
   const summary = document.querySelector("#auth-summary");
   const addButton = document.querySelector("#auth-add-key");
@@ -32,6 +34,7 @@ export function initializeAuthSettings() {
   const codeForm = document.querySelector("#auth-stepup-form");
   const codeInput = document.querySelector("#auth-stepup-code");
   let busy = false;
+  let authDisabled = false;
   // Key enrollment requires an available factor for step-up.
   let nothingEnrolled = false;
   // armedId tracks the credential awaiting a CONFIRM click by id, so the
@@ -41,6 +44,27 @@ export function initializeAuthSettings() {
   let armedTimer = null;
   let askForCode = null;
   let lastList = { credentials: [], rpId: "", totp: null };
+
+  function setAuthDisabled(disabled) {
+    authDisabled = Boolean(disabled);
+    if (tab) tab.hidden = authDisabled;
+    if (authDisabled && panel) {
+      panel.hidden = true;
+      if (tab?.getAttribute("aria-selected") === "true") {
+        document.querySelector("#settings-tab-color")?.click();
+      }
+    }
+  }
+
+  async function detectAuthDisabled() {
+    try {
+      const session = await requestJSON("/auth/session");
+      setAuthDisabled(session?.disabled === true);
+      return authDisabled;
+    } catch {
+      return authDisabled;
+    }
+  }
 
   // failure keeps an expired session from stranding the panel: the server
   // answers 401 "unauthenticated" for a cookie that aged out mid-action, which
@@ -188,6 +212,7 @@ export function initializeAuthSettings() {
   // refresh rebuilds the list. It must not guard on busy: the mutations that
   // change the list run while the panel is busy.
   async function refresh() {
+    if (await detectAuthDisabled()) return false;
     if (!supported()) {
       addButton.disabled = true;
       summary.textContent = unsupportedReason();
@@ -200,6 +225,10 @@ export function initializeAuthSettings() {
     } catch (error) {
       if (error.code === "unauthenticated") {
         location.replace("/login");
+        return false;
+      }
+      if (error.code === "auth_disabled") {
+        setAuthDisabled(true);
         return false;
       }
       summary.textContent = error.message;
@@ -339,6 +368,8 @@ export function initializeAuthSettings() {
       addKey();
     }
   });
+
+  void detectAuthDisabled();
 
   return {
     refresh: load,

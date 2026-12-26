@@ -52,8 +52,15 @@ func (e *udsEngine) dial() (net.Conn, error) {
 	if closed {
 		return nil, ErrClosed
 	}
+	if err := VerifySocketDir(e.path); err != nil {
+		return nil, fmt.Errorf("dial session daemon: %w", err)
+	}
 	conn, err := (&net.Dialer{Timeout: udsTimeout}).Dial("unix", e.path)
 	if err != nil {
+		return nil, fmt.Errorf("dial session daemon: %w", err)
+	}
+	if err := verifyPeerCred(conn, e.path); err != nil {
+		conn.Close()
 		return nil, fmt.Errorf("dial session daemon: %w", err)
 	}
 	e.mu.Lock()

@@ -190,7 +190,27 @@ fn checkedParent(path: []const u8) !void {
     const zdir = try allocator.dupeSentinel(u8, dir, 0);
     defer allocator.free(zdir);
     var st: std.os.linux.Statx = undefined;
-    if (statPath(zdir, true, &st) != .SUCCESS or (st.mode & posix.S_IFMT) != posix.S_IFDIR or st.uid != posix.geteuid() or (st.mode & 0o022) != 0) return error.InsecureSocketDirectory;
+    if (statPath(zdir, false, &st) != .SUCCESS or (st.mode & posix.S_IFMT) != posix.S_IFDIR or st.uid != posix.geteuid() or (st.mode & 0o022) != 0) return error.InsecureSocketDirectory;
+}
+
+const Ucred = extern struct {
+    pid: std.os.linux.pid_t,
+    uid: std.os.linux.uid_t,
+    gid: std.os.linux.gid_t,
+};
+
+fn peerMatchesSelf(fd: std.posix.fd_t) bool {
+    var cred: Ucred = undefined;
+    var len: std.os.linux.socklen_t = @sizeOf(Ucred);
+    const rc = std.os.linux.getsockopt(
+        fd,
+        std.os.linux.SOL.SOCKET,
+        std.os.linux.SO.PEERCRED,
+        std.mem.asBytes(&cred).ptr,
+        &len,
+    );
+    if (std.os.linux.errno(rc) != .SUCCESS or len != @sizeOf(Ucred)) return false;
+    return cred.uid == posix.geteuid();
 }
 
 fn sameSocket(path: [:0]const u8, original: std.os.linux.Statx) bool {
@@ -295,6 +315,10 @@ pub fn main(init: std.process.Init) !void {
             if (stopping.load(.acquire)) break;
             return err;
         };
+        if (!peerMatchesSelf(stream.socket.handle)) {
+            stream.close(init.io);
+            continue;
+        }
         if (state.clients.fetchAdd(1, .acq_rel) >= max_clients) {
             _ = state.clients.fetchSub(1, .acq_rel);
             stream.close(init.io);

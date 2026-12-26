@@ -25,7 +25,7 @@ import (
 // RunAuth executes one `bcwebmux-server auth ...` subcommand.
 func RunAuth(program string, args []string, logger *slog.Logger) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: %s auth totp|list|remove [options]", program)
+		return fmt.Errorf("usage: %s auth totp|list|remove|unlock [options]", program)
 	}
 	subcommand, rest := args[0], args[1:]
 	switch subcommand {
@@ -35,11 +35,13 @@ func RunAuth(program string, args []string, logger *slog.Logger) error {
 		return runAuthList(program, rest, logger)
 	case "remove":
 		return runAuthRemove(program, rest, logger)
+	case "unlock":
+		return runAuthUnlock(program, rest, logger)
 	case "help", "-h", "--help":
 		fmt.Print(Usage(program))
 		return nil
 	default:
-		return fmt.Errorf("unknown auth subcommand %q; expected totp, list, or remove", subcommand)
+		return fmt.Errorf("unknown auth subcommand %q; expected totp, list, remove, or unlock", subcommand)
 	}
 }
 
@@ -310,15 +312,20 @@ func runAuthRemove(program string, args []string, logger *slog.Logger) error {
 		return warnIfEmpty(program, manager, cfg)
 	}
 	if all {
-		removed, err := manager.removeAll()
+		removed, removedTOTP, err := manager.removeAll()
 		if err != nil {
 			return err
 		}
-		if len(removed) == 0 {
-			fmt.Printf("No security keys are enrolled in %s.\n", cfg.AuthFile)
+		if len(removed) == 0 && !removedTOTP {
+			fmt.Printf("No authenticator app or security keys are enrolled in %s.\n", cfg.AuthFile)
 			return nil
 		}
-		fmt.Printf("Removed %d security key(s): %s\n", len(removed), credentialLabel(removed))
+		if removedTOTP {
+			fmt.Printf("Removed the authenticator app.\n")
+		}
+		if len(removed) > 0 {
+			fmt.Printf("Removed %d security key(s): %s\n", len(removed), credentialLabel(removed))
+		}
 		return warnIfEmpty(program, manager, cfg)
 	}
 	target, ok := manager.lookupAny(id)
@@ -358,4 +365,24 @@ func credentialLabel(credentials []authCredential) string {
 		labels = append(labels, credential.Name+" ("+credential.RPID+")")
 	}
 	return strings.Join(labels, ", ")
+}
+
+func runAuthUnlock(program string, args []string, logger *slog.Logger) error {
+	cfg, help, err := parseConfig(args, false)
+	if err != nil {
+		return err
+	}
+	if help {
+		fmt.Print(Usage(program))
+		return nil
+	}
+	manager, err := newAuthManager(cfg.AuthFile, authSessionTTLDefault, nil, logger)
+	if err != nil {
+		return err
+	}
+	if err := manager.unlockLimiters(); err != nil {
+		return err
+	}
+	fmt.Printf("Cleared authentication rate limiters in %s; the running server picks this up within a second.\n", cfg.AuthFile)
+	return nil
 }
