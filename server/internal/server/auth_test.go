@@ -405,7 +405,12 @@ func bootstrapTOTP(t *testing.T, file string, at time.Time) authTOTP {
 }
 
 // pinAuthClock fixes the authentication clock of a running test server.
-func pinAuthClock(s *authTestServer, at time.Time) { s.auth.now = func() time.Time { return at } }
+func pinAuthClock(s *authTestServer, at time.Time) {
+	if at.Before(s.auth.checkedAt) {
+		s.auth.checkedAt = time.Time{}
+	}
+	s.auth.now = func() time.Time { return at }
+}
 
 // codeAt derives the code for the time step that contains at.
 func codeAt(t *testing.T, factor authTOTP, at time.Time) string {
@@ -996,7 +1001,7 @@ func TestAuthStateFileReloadsWhileServing(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	cookie := login(t, serving, authenticator, 1)
+	cookie := login(t, serving, authenticator, 2)
 	if _, _, err := manager.removeAll(); err != nil {
 		t.Fatal(err)
 	}

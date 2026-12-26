@@ -102,6 +102,7 @@ func TestAuthChallengePoolIsolationAndLoginRateLimit(t *testing.T) {
 	}
 
 	// Per-source cap in login pool: one client cannot evict another client's challenge.
+	pinAuthClock(serving, totpTestTime.Add(time.Second))
 	otherRaw, _ := randomBytes(32)
 	otherChallenge := base64.RawURLEncoding.EncodeToString(otherRaw)
 	if err := serving.auth.beginChallengeFor(authKindLogin, "localhost", "", "203.0.113.5", &webauthn.SessionData{
@@ -194,12 +195,12 @@ func TestTOTPPerSourceIsolationTrustedProxyAndUnlock(t *testing.T) {
 
 	// 3. Distributed global ceiling engages after totpGlobalMaxFailuresPerHour
 	// across distinct IPs, and `auth unlock` clears it cleanly.
+	nextStep := totpTestTime.Add(time.Duration(factor.Period) * time.Second)
+	pinAuthClock(serving, nextStep)
 	for i := 0; i <= totpGlobalMaxFailuresPerHour; i++ {
 		headers := map[string]string{"X-Forwarded-For": fmt.Sprintf("198.51.100.%d", i%250+1)}
 		_, _ = serving.post(t, "/auth/totp/verify", badBody, headers)
 	}
-	nextStep := totpTestTime.Add(time.Duration(factor.Period) * time.Second)
-	pinAuthClock(serving, nextStep)
 	nextGood := []byte(`{"code":"` + codeAt(t, factor, nextStep) + `"}`)
 	resp, body = serving.post(t, "/auth/totp/verify", nextGood, map[string]string{
 		"X-Forwarded-For": "192.0.2.99",
@@ -400,7 +401,7 @@ func TestAuthStatePermissionsInodeReloadHSTSAndWSCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := totpTestTime
+	clock := manager.checkedAt
 	manager.now = func() time.Time { return clock }
 	origSecret := append([]byte(nil), manager.state.SessionSecret...)
 	origInfo, err := os.Stat(file)
@@ -440,10 +441,8 @@ func TestAuthStatePermissionsInodeReloadHSTSAndWSCap(t *testing.T) {
 	}
 
 	// 3. HSTS header emitted for https:// configured origin, omitted for http://.
-	httpsPort := freeTCPPort(t)
 	httpsSrv := startAuthServerFor(t, "example.test", func(cfg *Config) {
-		cfg.Origin = fmt.Sprintf("https://example.test:%d", httpsPort)
-		cfg.Port = httpsPort
+		cfg.Origin = fmt.Sprintf("https://example.test:%d", cfg.Port)
 	})
 	resp, _ := httpsSrv.do(t, http.MethodGet, "/auth/session", nil, nil)
 	if got := resp.Header.Get("Strict-Transport-Security"); !strings.Contains(got, "max-age=31536000") {
