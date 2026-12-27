@@ -116,6 +116,8 @@ export class SessionTransport {
   #restoreJobs = { core: { active: 0, waiters: [] }, digest: { active: 0, waiters: [] } };
   #sessionChangedEmitter = createEmitter();
   #errorEmitter = createEmitter();
+  #inputHealthyEmitter = createEmitter();
+  #inputConditionActive = false;
   #state = {
     connected: false,
     serverInstance: null,
@@ -614,6 +616,9 @@ export class SessionTransport {
   onError(listener) {
     return this.#errorEmitter.event(listener);
   }
+  onInputHealthy(listener) {
+    return this.#inputHealthyEmitter.event(listener);
+  }
   get state() {
     return this.#state;
   }
@@ -644,6 +649,8 @@ export class SessionTransport {
     this.#attachmentEmitter.clear();
     this.#sessionChangedEmitter.clear();
     this.#errorEmitter.clear();
+    this.#inputHealthyEmitter.clear();
+    this.#inputConditionActive = false;
   }
 
   #socketOpen(attempt) {
@@ -1100,7 +1107,11 @@ export class SessionTransport {
     if (frame.payload.byteLength !== 12) throw new Error("invalid INPUT_ACK");
     const status = readUint16LE(frame.payload, 8);
     const controller = record.controller;
-    handleInputStatus(record, status, (error) => this.#errorEmitter.emit(error));
+    handleInputStatus(record, status, (error) => {
+      this.#inputConditionActive = true;
+      this.#errorEmitter.emit(error);
+    });
+    if (status <= 1) this.#clearInputCondition();
     if (controller !== record.controller) this.#attachmentEmitter.emit(record, "controller");
   }
 
@@ -1158,6 +1169,7 @@ export class SessionTransport {
   #protocolError(record, frame) {
     const error = this.#validateError(record, frame);
     if (error.fatal) return this.#fail(error);
+    error.kind = record ? "attachment" : "transport";
     if (record) {
       if (!record.bindingLive) {
         this.#failAttachment(record, error);
@@ -1199,9 +1211,10 @@ export class SessionTransport {
       this.#socket?.bufferedAmount + data.byteLength + headerLength(FrameType.INPUT) + 24 >
         MAX_BUFFERED_AMOUNT - CONTROL_RESERVE
     ) {
-      this.#errorEmitter.emit(
-        new Error("terminal input dropped because websocket is backpressured"),
-      );
+      const error = new Error("terminal input dropped because websocket is backpressured");
+      error.kind = "input";
+      this.#inputConditionActive = true;
+      this.#errorEmitter.emit(error);
       return;
     }
     const payload = new Uint8Array(24 + data.byteLength);
@@ -1211,6 +1224,7 @@ export class SessionTransport {
     payload.set(data, 24);
     if (this.#send(FrameType.INPUT, payload, record, this.#nextRequestId())) {
       this.#state.txBytes += data.byteLength;
+      this.#clearInputCondition();
     }
   }
 
@@ -1347,8 +1361,16 @@ export class SessionTransport {
       }
       if (attempt.controls.length) break;
     }
-    if (this.#current(attempt))
+    if (this.#current(attempt)) {
       this.#state.queuedSendBytes = attempt.controlBytes + attempt.sendBytes;
+      if (
+        attempt.sends.length === 0 &&
+        attempt.controls.length === 0 &&
+        attempt.socket.bufferedAmount <= MAX_BUFFERED_AMOUNT - CONTROL_RESERVE
+      ) {
+        this.#clearInputCondition();
+      }
+    }
   }
 
   #ping() {
@@ -1653,6 +1675,7 @@ export class SessionTransport {
     attempt.sendBytes = attempt.controlBytes = 0;
     attempt.probe = null;
     this.#state.queuedApplicationBytes = this.#state.queuedSendBytes = 0;
+    this.#clearInputCondition();
     attempt.canceledAttaches.clear();
     this.#state.connected = false;
     for (const record of this.#records.values()) {
@@ -1715,15 +1738,23 @@ export class SessionTransport {
     if (this.#disposed || this.#fatal || !socket || socket !== this.#socket) return;
     // A bad connection is fenced before retry. Even peer-declared fatal errors
     // can be caused by a stale rolling-deployment path and must not strand the UI.
+    error.kind = "transport";
     error.reported = true;
     this.#retire(this.#attempt, error, "protocol-error");
     this.#errorEmitter.emit(error);
   }
 
   #failAttachment(record, error) {
+    error.kind = "attachment";
     const hasCaller = !!record.reject;
     this.#removeRecord(record, error);
     if (!hasCaller) this.#errorEmitter.emit(error);
+  }
+
+  #clearInputCondition() {
+    if (!this.#inputConditionActive) return;
+    this.#inputConditionActive = false;
+    this.#inputHealthyEmitter.emit();
   }
 
   #removeRecord(record, error) {

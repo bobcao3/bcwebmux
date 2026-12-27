@@ -376,6 +376,7 @@ export function initializeAuthSettings() {
     close: () => {
       closeCode(null);
       disarm();
+      report("");
     },
   };
 }

@@ -7,6 +7,7 @@ import { SessionController } from "./SessionController.js";
 import { SessionDrawer } from "./SessionDrawer.js";
 import { applySessionStatus, programStatusLabel, sessionStatus } from "./SessionStatus.js";
 import { SessionTransport } from "./SessionTransport.js";
+import { ClientErrorState, isNetworkError, isSuppressedControlError } from "./ClientErrorState.js";
 import { initializeSettings } from "./settings.js";
 import { KeyboardViewport } from "./KeyboardViewport.js";
 import { initializeGlyphAtlasDialog } from "./GlyphAtlasDialog.js";
@@ -40,9 +41,13 @@ const input = document.querySelector("#input");
 const composition = document.querySelector("#composition");
 const softkeys = document.querySelector("#softkeys");
 const status = document.querySelector("#status");
+const clientCondition = document.querySelector("#client-condition");
+const clientConditionLabel = document.querySelector("#client-condition-label");
+const clientConditionMessage = document.querySelector("#client-condition-message");
 const clientError = document.querySelector("#client-error");
 const clientErrorMessage = document.querySelector("#client-error-message");
 const clientErrorDismiss = document.querySelector("#client-error-dismiss");
+const fontSettingsStatus = document.querySelector("#font-settings-status");
 const inputDebugPanel = document.querySelector("#input-debug");
 const inputDebugLog = document.querySelector("#input-debug-log");
 const inputDebugClear = document.querySelector("#input-debug-clear");
@@ -89,6 +94,13 @@ function formatClientError(error, fallback) {
     .slice(0, clientErrorCharacterLimit);
 }
 
+function setFontSettingsStatus(message, tone = "") {
+  if (!fontSettingsStatus) return;
+  fontSettingsStatus.textContent = message;
+  if (tone) fontSettingsStatus.dataset.tone = tone;
+  else delete fontSettingsStatus.dataset.tone;
+}
+
 function showClientError(error, fallback = "client error") {
   if (error && (typeof error === "object" || typeof error === "function")) {
     if (reportedClientErrors.has(error)) return;
@@ -131,7 +143,6 @@ let startupRetryAt = null;
 let startupError = null;
 let lastTelemetryLine = null;
 let lastTelemetryDescription = null;
-let lastGpuError = null;
 
 async function openInitialSession() {
   await terminal.open(terminalElement);
@@ -337,7 +348,13 @@ function showDesktopNotification(title, body) {
       notification.close();
     });
   } catch (error) {
-    showClientError(error, "desktop notification failed");
+    if (error instanceof TypeError && navigator.serviceWorker?.ready) {
+      navigator.serviceWorker.ready
+        .then((registration) => registration.showNotification?.(title || "bcwebmux", { body }))
+        .catch((fallbackError) => console.warn("desktop notification failed", fallbackError));
+      return;
+    }
+    console.warn("desktop notification failed", error);
   }
 }
 
@@ -369,6 +386,7 @@ function notifyProgramStatusTransitions() {
 }
 
 function updateNotificationPermissionUi() {
+  delete notificationsStatus.dataset.tone;
   if (typeof Notification === "undefined") {
     notificationsStatus.textContent = "Unsupported";
     notificationsEnable.disabled = true;
@@ -377,6 +395,11 @@ function updateNotificationPermissionUi() {
   const permission = Notification.permission;
   notificationsStatus.textContent = permission[0].toUpperCase() + permission.slice(1);
   notificationsEnable.disabled = permission !== "default";
+}
+
+function setNotificationError(error, fallback) {
+  notificationsStatus.textContent = formatClientError(error, fallback);
+  notificationsStatus.dataset.tone = "error";
 }
 
 function notificationPromptWasDismissed() {
@@ -408,10 +431,10 @@ function maybeShowNotificationPrompt() {
 notificationsEnable?.addEventListener("click", async () => {
   try {
     await Notification.requestPermission();
-  } catch (error) {
-    showClientError(error, "notification permission request failed");
-  } finally {
     updateNotificationPermissionUi();
+  } catch (error) {
+    updateNotificationPermissionUi();
+    setNotificationError(error, "notification permission request failed");
   }
 });
 notificationDialogLater?.addEventListener("click", () => {
@@ -422,10 +445,11 @@ notificationDialogEnable?.addEventListener("click", async () => {
   dismissNotificationPrompt();
   try {
     await Notification.requestPermission();
-  } catch (error) {
-    showClientError(error, "notification permission request failed");
-  } finally {
     updateNotificationPermissionUi();
+  } catch (error) {
+    updateNotificationPermissionUi();
+    setNotificationError(error, "notification permission request failed");
+  } finally {
     notificationDialog.close();
   }
 });
@@ -619,10 +643,54 @@ const sessionController = new SessionController({
   coreLimit: 4,
 });
 let activeAttachment = null;
+const errorState = new ClientErrorState();
+let wasTransportConnected = transport.state.connected;
+
+function renderConditionBanner() {
+  const summary = errorState.summary({ transportConnected: transport.state.connected });
+  if (!summary) {
+    clientCondition.hidden = true;
+    clientConditionLabel.textContent = "";
+    clientConditionMessage.textContent = "";
+    delete clientCondition.dataset.severity;
+    return;
+  }
+  clientCondition.dataset.severity = summary.severity;
+  clientConditionLabel.textContent =
+    summary.count > 1 ? `${summary.primary.label} (+${summary.count - 1})` : summary.primary.label;
+  clientConditionMessage.textContent = summary.primary.message;
+  clientCondition.hidden = false;
+}
+
+function setConditionError(key, spec) {
+  if (errorState.set(key, spec)) renderConditionBanner();
+}
+
+function clearConditionError(key) {
+  if (errorState.clear(key)) renderConditionBanner();
+}
+
 const drawer = new SessionDrawer({
   controller: sessionController,
   layoutApi: sessionApi,
-  onError: (error) => showClientError(error, "session error"),
+  onLayoutSyncError: (error) =>
+    error
+      ? setConditionError("layout-sync", {
+          label: "Session list",
+          message: formatClientError(error, "Could not sync session layout"),
+          severity: "warning",
+          suppressWhenOffline: true,
+        })
+      : clearConditionError("layout-sync"),
+  onActionError: (error) =>
+    error
+      ? setConditionError("session-action", {
+          label: "Session",
+          message: formatClientError(error, "Session action failed"),
+          severity: "error",
+          suppressWhenOffline: isNetworkError(error),
+        })
+      : clearConditionError("session-action"),
   elements: {
     drawer: document.querySelector("#session-drawer"),
     shell: document.querySelector("#app-shell"),
@@ -712,6 +780,8 @@ sessionController.onChange(() => {
     drawerStatusElement.textContent = drawerStatusText;
 });
 sessionController.onActiveChange(() => {
+  clearConditionError("attachment");
+  clearConditionError("session-action");
   terminal.setProgressBell(false);
   pasteDialog.close();
   activeAttachment = query.has("gpu-test")
@@ -721,7 +791,27 @@ sessionController.onActiveChange(() => {
   renderConnectionStatus();
   renderTerminalProgress();
 });
-terminal.onError((error) => showClientError(error, "terminal error"));
+terminal.onRendererStateChange(({ status: rendererStatus, error }) => {
+  if (rendererStatus === "healthy") {
+    clearConditionError("renderer");
+  } else if (rendererStatus === "lost" || rendererStatus === "recovering") {
+    setConditionError("renderer", {
+      label: "Graphics",
+      message: error || "Recovering graphics context…",
+      severity: "warning",
+    });
+  } else if (rendererStatus === "error") {
+    setConditionError("renderer", {
+      label: "Graphics",
+      message: error || "Renderer unavailable",
+      severity: "error",
+    });
+  }
+});
+terminal.onError((error) => {
+  if (error?.kind === "renderer" || error?.kind === "font") return;
+  showClientError(error, "terminal error");
+});
 terminal.onTitleChange((title) => {
   setDocumentTitleThrottled(title || "bcwebmux");
   if (query.has("gpu-test")) updateTerminalIdentity(null, title);
@@ -746,14 +836,54 @@ sessionController.onNotification(({ title, body }, metadata, active) => {
     );
 });
 sessionController.onError((error) => {
-  showClientError(error, "session error");
+  if (isSuppressedControlError(error)) return;
+  if (error?.kind === "input") {
+    setConditionError("input", {
+      label: "Input",
+      message: formatClientError(error, "input error"),
+      severity: "warning",
+      suppressWhenOffline: true,
+    });
+  } else if (error?.kind === "attachment") {
+    setConditionError("attachment", {
+      label: "Session",
+      message: formatClientError(error, "session error"),
+      severity: "error",
+      suppressWhenOffline: true,
+    });
+  } else {
+    setConditionError("transport", {
+      label: "Connection",
+      message: formatClientError(error, "session error"),
+      severity: "error",
+    });
+  }
 });
 terminal.onLinkActivate(({ uri }) => showLinkConfirmation(uri));
 terminal.onSelectionModeChange(({ active }) => updateSelectionModeUi(active));
 terminal.onSoftModifiersChange(updateSoftModifiers);
-transport.onStatus(() => {
+transport.onStatus((label, state) => {
   renderConnectionStatus();
+  if (label === "ready" && (!activeAttachment || activeAttachment.live)) {
+    errorState.clear("transport");
+    errorState.clear("input");
+  }
+  if (!wasTransportConnected && state.connected) {
+    const actionCondition = errorState.visible().find((item) => item.key === "session-action");
+    if (actionCondition?.suppressWhenOffline) errorState.clear("session-action");
+  }
+  wasTransportConnected = state.connected;
+  renderConditionBanner();
 });
+transport.onAttachmentChanged((record, kind) => {
+  if (kind === "live" && record === activeAttachment) {
+    errorState.clear("attachment");
+    errorState.clear("transport");
+    errorState.clear("input");
+    renderConditionBanner();
+  }
+});
+transport.onInputHealthy(() => clearConditionError("input"));
 
 settings.setOnChange((profile) => terminal.setTheme(profile));
 initializeGlyphAtlasDialog(
@@ -761,17 +891,19 @@ initializeGlyphAtlasDialog(
   () => terminal.readColorAtlas(),
 );
 settings.setOnFontChange(async (font) => {
+  setFontSettingsStatus("");
   try {
     await terminal.setFont(font);
   } catch (error) {
-    showClientError(error, "font error");
+    setFontSettingsStatus(formatClientError(error, "font error"), "error");
   }
 });
 settings.setOnRendererChange(async (renderer) => {
+  setFontSettingsStatus("");
   try {
     await terminal.setRenderer(renderer);
   } catch (error) {
-    showClientError(error, "renderer error");
+    setFontSettingsStatus(formatClientError(error, "renderer error"), "error");
     throw error;
   }
 });
@@ -780,10 +912,14 @@ settings.setOnPerfChange(applyPerfMode);
 settings.setOnKeyboardViewportModeChange((mode) => keyboardViewport.setMode(mode));
 settings.setLifecycle({
   onOpen: () => {
+    setFontSettingsStatus("");
+    updateNotificationPermissionUi();
     terminal.suspendFocus();
     authSettings.refresh();
   },
   onClose: () => {
+    setFontSettingsStatus("");
+    updateNotificationPermissionUi();
     authSettings.close();
     terminal.resumeFocus({ focus: true });
   },
@@ -837,6 +973,7 @@ function combinedState() {
       transport.state.connected &&
       !!activeAttachment?.live &&
       (activeAttachment?.metadata?.state !== "running" || !!activeAttachment?.controller),
+    conditions: errorState.visible({ transportConnected: transport.state.connected }),
   });
   return state;
 }
@@ -848,12 +985,6 @@ function updateTelemetry() {
   telemetryTimer = setTimeout(updateTelemetry, 500);
   const state = combinedState();
   const mode = perf.dataset.mode || "detailed";
-  const gpuError = typeof state.gpuError === "string" ? state.gpuError.trim() || null : null;
-  if (gpuError !== null && gpuError !== lastGpuError) {
-    showClientError(new Error(gpuError), "renderer error");
-  }
-  lastGpuError = gpuError;
-  if (document.hidden || mode === "off") return;
   const atlasUsed = state.glyphSlotsUsed ?? 0;
   const atlasCapacity = state.atlasCapacity ?? 0;
   const atlasPercent = atlasCapacity ? Math.round((atlasUsed * 100) / atlasCapacity) : 0;

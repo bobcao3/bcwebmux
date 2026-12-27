@@ -9,6 +9,10 @@ const DEFAULT_CORE_LIMIT = 4;
 // flush that always delivers the latest value.
 const TITLE_EMIT_MS = 100;
 
+function canceledError(message) {
+  return Object.assign(new Error(message), { canceled: true });
+}
+
 function emitter() {
   const listeners = new Set();
   return {
@@ -535,7 +539,7 @@ export class SessionController {
       });
       if (this.#disposed || this.#cores.get(entry.id) !== entry || cancellation.signal.aborted) {
         this.#transport.detach(record);
-        throw cancellation.signal.reason ?? new Error("session attachment operation canceled");
+        throw cancellation.signal.reason ?? canceledError("session attachment operation canceled");
       }
       this.#syncEntry(entry, record);
       return record;
@@ -563,7 +567,7 @@ export class SessionController {
       const check = () => {
         if (settled) return;
         if (this.#disposed) return cancel();
-        if (this.#activeId !== key) return finish(new Error("session switch was superseded"));
+        if (this.#activeId !== key) return finish(canceledError("session switch was superseded"));
         if (entry.attachment !== attachment || !attachment.active) {
           if (entry.attachment === attachment) entry.attachment = null;
           finish(null, this.switchTo(key));
@@ -628,7 +632,7 @@ export class SessionController {
         !inUse && hostCore && !hostCore.disposed ? hostCore : await this.#terminal.createCore();
       if (this.#disposed || this.#cores.get(metadata.id) !== entry) {
         if (core !== hostCore) core?.dispose?.();
-        throw new Error("session core creation was canceled");
+        throw canceledError("session core creation was canceled");
       }
       entry.core = core;
       this.#bindCore(entry, metadata);
@@ -665,9 +669,11 @@ export class SessionController {
       this.#events.change.emit({ type: "notification", session: metadata, controller: this });
     });
     bind("onError", (error) => {
-      metadata.error = error?.message || String(error);
+      const value = error instanceof Error ? error : new Error(String(error));
+      value.kind ||= "attachment";
+      metadata.error = value.message;
       this.#events.change.emit({ type: "core-error", session: metadata, controller: this });
-      if (this.#activeId === entry.id) this.#reportError(error, false);
+      if (this.#activeId === entry.id) this.#reportError(value, false);
     });
   }
 
@@ -706,6 +712,7 @@ export class SessionController {
     if (metadata) {
       metadata.eventSeq = entry.eventSeq.toString();
       metadata.outputOffset = entry.outputOffset.toString();
+      if (record.live && metadata.error) metadata.error = null;
     }
     if (record.metadata && record.metadata !== metadata) {
       record.metadata = metadata;
@@ -720,7 +727,7 @@ export class SessionController {
 
   #detach(entry) {
     if (!entry) return;
-    entry.attachCancellation?.abort(new Error("session attachment operation canceled"));
+    entry.attachCancellation?.abort(canceledError("session attachment operation canceled"));
     entry.attachCancellation = null;
     this.#syncEntry(entry, entry.attachment);
     if (entry.attachment) {

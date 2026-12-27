@@ -136,6 +136,7 @@ export class Terminal {
     this._notificationEmitter = createEmitter();
     this._linkEmitter = createEmitter();
     this._errorEmitter = createEmitter();
+    this._rendererStateEmitter = createEmitter();
   }
 
   get element() {
@@ -205,6 +206,12 @@ export class Terminal {
   }
   onError(listener) {
     return this._errorEmitter.event(listener);
+  }
+  onRendererStateChange(listener) {
+    return this._rendererStateEmitter.event(listener);
+  }
+  _emitRendererState(status, error = null) {
+    this._rendererStateEmitter.emit({ status, error });
   }
 
   async open(parent) {
@@ -518,13 +525,23 @@ export class Terminal {
       this._presenter?.invalidate(false);
       return true;
     };
-    backend.onFailure = suspend;
-    backend.onContextLost = suspend;
-    backend.onDeviceLost = () => {
-      if (suspend()) this._recoverBackend(backend);
+    backend.onFailure = (message) => {
+      if (suspend(message)) this._emitRendererState("error", backend.error);
+    };
+    backend.onContextLost = (message) => {
+      if (suspend(message)) this._emitRendererState("lost", backend.error);
+    };
+    backend.onDeviceLost = (message) => {
+      if (suspend(message)) {
+        this._emitRendererState("recovering", backend.error);
+        this._recoverBackend(backend);
+      }
     };
     backend.onContextRestored = () => {
-      if (suspend()) this._recoverBackend(backend);
+      if (suspend()) {
+        this._emitRendererState("recovering", "Restoring graphics context");
+        this._recoverBackend(backend);
+      }
     };
   }
 
@@ -590,9 +607,12 @@ export class Terminal {
           if (backend) releaseRenderBackend(this, backend);
           this._renderer.error = "renderer recovery failed";
           this._scheduler?.suspend();
-          this._errorEmitter.emit(
-            new Error(`Renderer recovery failed: ${String(error?.message ?? error).slice(0, 256)}`),
+          const err = new Error(
+            `Renderer recovery failed: ${String(error?.message ?? error).slice(0, 256)}`,
           );
+          err.kind = "renderer";
+          this._errorEmitter.emit(err);
+          this._emitRendererState("error", err.message);
         }
         return false;
       }
@@ -605,10 +625,14 @@ export class Terminal {
         try {
           this._viewportController.resize?.(this._viewportController.latestPixelViewport);
           this._scheduler?.recover();
+          this._emitRendererState("healthy", null);
         } catch (error) {
           this._renderer.error = "renderer recovery layout failed";
           this._scheduler?.suspend();
-          this._errorEmitter.emit(new Error(String(error?.message ?? error).slice(0, 256)));
+          const err = new Error(String(error?.message ?? error).slice(0, 256));
+          err.kind = "renderer";
+          this._errorEmitter.emit(err);
+          this._emitRendererState("error", err.message);
         }
       } else if (current()) this._scheduler?.suspend();
     });
@@ -815,6 +839,9 @@ export class Terminal {
         this._reloadRendererFont();
         this._pendingFont = null;
         this._scheduler.schedule(true);
+        if (error && (typeof error === "object" || typeof error === "function")) {
+          error.kind ||= "font";
+        }
         this._errorEmitter.emit(error);
       }
       throw error;
@@ -1129,6 +1156,7 @@ export class Terminal {
     this.clearPendingLatency();
     core.reset();
     this._renderer.error = null;
+    this._emitRendererState("healthy", null);
     this._viewportController.resize();
     return true;
   }
@@ -1225,6 +1253,7 @@ export class Terminal {
       this._notificationEmitter,
       this._linkEmitter,
       this._errorEmitter,
+      this._rendererStateEmitter,
     ])
       emitter.dispose();
   }

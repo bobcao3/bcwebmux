@@ -85,6 +85,7 @@ function countdown(until) {
     const remaining = Math.ceil((until - performance.now()) / 1000);
     if (remaining <= 0) {
       verifyButton.textContent = "VERIFY";
+      report("");
       setEnabled(true);
       codeInput.focus();
       return;
@@ -180,6 +181,7 @@ form.addEventListener("submit", (event) => {
 keyButton.addEventListener("click", () => unwrap(signInWithKey()));
 codeInput.addEventListener("input", () => {
   codeInput.value = codeInput.value.replace(/[^0-9]/g, "").slice(0, 8);
+  if (status.dataset.tone === "error" && codeInput.value.length > 0) report("");
 });
 codeInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {

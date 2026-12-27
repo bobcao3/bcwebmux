@@ -10,6 +10,7 @@ import {
   renameGroup,
 } from "./SessionLayout.js";
 import { SessionLayoutSync } from "./SessionLayoutSync.js";
+import { isSuppressedControlError } from "./ClientErrorState.js";
 import { html, nothing, render } from "./lib/lit-html/lit-html.js";
 import { repeat } from "./lib/lit-html/directives/repeat.js";
 
@@ -89,6 +90,8 @@ export class SessionDrawer {
   #refs;
   #storage;
   #onError;
+  #onLayoutSyncError;
+  #onActionError;
   #storageKey = null;
   #storageDenied = false;
   #preference = null;
@@ -122,6 +125,10 @@ export class SessionDrawer {
     this.#controller = options.controller;
     this.#layoutApi = options.layoutApi ?? null;
     this.#onError = typeof options.onError === "function" ? options.onError : null;
+    this.#onLayoutSyncError =
+      typeof options.onLayoutSyncError === "function" ? options.onLayoutSyncError : null;
+    this.#onActionError =
+      typeof options.onActionError === "function" ? options.onActionError : null;
     const source =
       options.elements ??
       options.refs ??
@@ -301,9 +308,12 @@ export class SessionDrawer {
               this.#layoutSessions = sessions;
               void this.#layoutSync?.refresh();
             }
-            if (name === "onActiveChange" && this.#narrow && this.#open) {
-              this.#apply(false, false);
-              this.#restoreFocus();
+            if (name === "onActiveChange") {
+              this.#clearActionError();
+              if (this.#narrow && this.#open) {
+                this.#apply(false, false);
+                this.#restoreFocus();
+              }
             }
             this.#scheduleRender();
           }),
@@ -311,7 +321,9 @@ export class SessionDrawer {
     }
     if (typeof this.#controller.onError === "function")
       this.#subscriptions.push(
-        this.#controller.onError((error) => this.#announce(error?.message || String(error))),
+        this.#controller.onError((error) => {
+          if (!isSuppressedControlError(error)) this.#announce(error?.message || String(error));
+        }),
       );
     this.#initialized = true;
     this.#apply(this.#desiredOpen(), false);
@@ -350,7 +362,8 @@ export class SessionDrawer {
             this.#layout = layout;
             this.render();
           },
-          onError: (error) => this.#report(error),
+          onError: (error) => this.#reportLayoutSync(error),
+          onRecover: () => this.#reportLayoutSync(null),
         });
         this.#layoutSync.start();
       }
@@ -734,7 +747,13 @@ export class SessionDrawer {
       this.#apply(false, false);
       this.#restoreFocus();
     }
-    Promise.resolve(this.#controller.switchTo(id)).catch((error) => this.#report(error));
+    Promise.resolve(this.#controller.switchTo(id))
+      .then(() => {
+        if (!this.#disposed) this.#clearActionError();
+      })
+      .catch((error) => {
+        if (!this.#disposed) this.#reportActionError(error);
+      });
   }
 
   #tabKey(event) {
@@ -939,17 +958,20 @@ export class SessionDrawer {
       sync
         .move(id, target, position)
         .then(() => {
-          if (sync === this.#layoutSync && !this.#disposed)
+          if (sync === this.#layoutSync && !this.#disposed) {
+            this.#clearActionError();
             this.#announce(position === "group" ? "Sessions grouped" : "Session moved");
+          }
         })
         .catch((error) => {
-          if (sync === this.#layoutSync && !this.#disposed) this.#report(error);
+          if (sync === this.#layoutSync && !this.#disposed) this.#reportActionError(error);
         });
       return;
     }
     this.#layout = moveSession(this.#layout, id, target, position);
     this.#saveLayout();
     this.render();
+    this.#clearActionError();
     this.#announce(position === "group" ? "Sessions grouped" : "Session moved");
   }
 
@@ -1101,13 +1123,15 @@ export class SessionDrawer {
     try {
       if (groupAnchor) {
         await this.#renameGroup(groupAnchor, value);
+        this.#clearActionError();
         this.#announce(value ? "Group renamed" : "Group name cleared");
         return;
       }
       await this.#controller.rename(id, value);
+      this.#clearActionError();
       this.#announce(value ? "Session renamed" : "Session name cleared");
     } catch (error) {
-      this.#report(error);
+      this.#reportActionError(error);
     }
   }
 
@@ -1148,9 +1172,10 @@ export class SessionDrawer {
         const activeId = this.#controller.activeSessionId;
         if (activeId != null) this.#tabs.get(String(activeId))?.focus();
       }
+      this.#clearActionError();
       this.#announce(action === "terminate" ? "Session termination requested" : "Session removed");
     } catch (error) {
-      this.#report(error);
+      this.#reportActionError(error);
     }
   }
 
@@ -1158,9 +1183,10 @@ export class SessionDrawer {
     if (this.#narrow) this.close();
     try {
       await this.#controller.create();
+      this.#clearActionError();
       this.#announce("Session created");
     } catch (error) {
-      this.#report(error);
+      this.#reportActionError(error);
     }
   }
 
@@ -1230,6 +1256,26 @@ export class SessionDrawer {
       dialog.close?.();
     } catch {}
     dialog.hidden = true;
+  }
+
+  #reportLayoutSync(error) {
+    if (error && (error.status === 401 || error.code === "unauthenticated")) return;
+    if (this.#onLayoutSyncError) this.#onLayoutSyncError(error);
+    else if (error) this.#report(error);
+  }
+
+  #clearActionError() {
+    this.#onActionError?.(null);
+  }
+
+  #reportActionError(error) {
+    if (isSuppressedControlError(error)) return;
+    if (this.#onActionError) {
+      this.#announce(error?.message || String(error ?? "session error"));
+      this.#onActionError(error);
+    } else {
+      this.#report(error);
+    }
   }
 
   #report(error) {

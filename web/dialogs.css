@@ -371,6 +371,23 @@
   font-size: 10px;
   line-height: 1.3;
 }
+#notifications-status[data-tone="error"] { color: var(--color-danger); }
+#font-settings-status {
+  display: block;
+  margin: 12px 0 4px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+#font-settings-status:empty { display: none; }
+#font-settings-status[data-tone="error"] {
+  border-left-color: var(--color-danger);
+  color: var(--color-danger);
+}
 .grain-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(120px, 1fr) 52px;

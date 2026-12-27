@@ -439,12 +439,61 @@ body {
   text-align: center;
 }
 
+#client-condition {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 7;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-warning);
+  background: var(--color-surface);
+  color: var(--color-foreground);
+  font-size: 12px;
+  line-height: 1.35;
+  user-select: text;
+}
+
+#client-condition[data-severity="error"] {
+  border-left-color: var(--color-danger);
+}
+
+#client-condition-label {
+  flex: 0 0 auto;
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-warning);
+}
+
+#client-condition[data-severity="error"] #client-condition-label {
+  color: var(--color-danger);
+}
+
+#client-condition-message {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--color-foreground);
+}
+
+#client-condition[hidden] {
+  display: none;
+}
+
 #client-error {
   position: absolute;
   top: 4px;
   right: 4px;
   left: 4px;
-  z-index: 7;
+  z-index: 8;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   max-height: calc(100% - 8px);

@@ -46,6 +46,10 @@
       <div id="scrollbar" role="scrollbar" aria-label="Terminal scrollback" aria-orientation="vertical" tabindex="0" hidden><div id="scrollbar-thumb" aria-hidden="true"></div></div>
       <output id="perf">—</output>
       <div id="terminal-progress" role="progressbar" aria-label="Program progress" aria-valuemin="0" aria-valuemax="100" hidden></div>
+      <aside id="client-condition" role="status" aria-live="polite" hidden>
+        <span id="client-condition-label"></span>
+        <output id="client-condition-message"></output>
+      </aside>
       <section id="client-error" role="alert" aria-live="assertive" hidden>
         <header>[ CLIENT ERROR ]</header>
         <button id="client-error-dismiss" type="button">DISMISS</button>
@@ -230,6 +234,7 @@
         <label><input type="checkbox" name="ligatures"> Enable ligatures</label>
         <label><input type="checkbox" name="osc52ClipboardWrite"> Allow terminal applications to write clipboard (OSC 52)</label>
       </form>
+      <output id="font-settings-status" role="status" aria-live="polite"></output>
       <fieldset id="keyboard-viewport-settings">
         <legend>Virtual keyboard</legend>
         <p>Pan keeps the terminal at full size and moves the view to follow the cursor. Swipe up or down to see lines behind the keyboard. Resize changes the terminal height to fit above the keyboard.</p>

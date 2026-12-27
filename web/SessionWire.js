@@ -145,7 +145,9 @@ export function handleInputStatus(record, status, emitError) {
   if (status === 2 || status === 3) {
     record.controller = false;
   } else if (status > 3) {
-    emitError(new Error(`terminal input was not accepted (status ${status})`));
+    const error = new Error(`terminal input was not accepted (status ${status})`);
+    error.kind = "input";
+    emitError(error);
   }
 }
 
