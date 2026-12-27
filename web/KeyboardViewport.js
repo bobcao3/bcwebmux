@@ -2,55 +2,107 @@
 // Copyright (c) 2026 Cheng Cao
 
 const KEYBOARD_THRESHOLD_PX = 36;
+// Above Firefox Android's ~105px dynamic toolbar, below portrait soft keyboards.
+const LAYOUT_SHRINK_THRESHOLD_PX = 120;
+const LAYOUT_SHRINK_MIN_RATIO = 0.25;
 const LAYOUT_MATCH_EPSILON_PX = 1;
 const PINCH_ZOOM_EPSILON = 0.01;
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "hidden",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
+
+function isEditableElement(element) {
+  if (!element) return false;
+  if (element.isContentEditable) return true;
+  const tag = element.tagName?.toUpperCase();
+  if (tag === "TEXTAREA") return !element.disabled && !element.readOnly;
+  if (tag === "INPUT") {
+    const type = (element.type || "text").toLowerCase();
+    return !element.disabled && !element.readOnly && !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return false;
+}
+
+function defaultIsMobileViewport() {
+  if (typeof window === "undefined") return false;
+  if (window.matchMedia?.("(hover: none) and (pointer: coarse)")?.matches) return true;
+  return /Android|iPhone|iPad|iPod/i.test(window.navigator?.userAgent || "");
+}
 
 export function normalizeKeyboardViewportMode(value) {
   return value === "resize" ? "resize" : "pan";
 }
 
-/**
- * Computes mobile virtual-keyboard occlusion relative to the fixed app shell.
- * Separated as a pure helper for unit tests.
- */
 export function computeKeyboardMetrics({
   layoutHeight,
   vvHeight,
   vvOffsetTop = 0,
   vvScale = 1,
+  baselineHeight = null,
+  wasLayoutShrunk = false,
   thresholdPx = KEYBOARD_THRESHOLD_PX,
+  layoutShrinkThresholdPx = LAYOUT_SHRINK_THRESHOLD_PX,
 }) {
+  const validLayoutHeight = Number.isFinite(layoutHeight) && layoutHeight > 0 ? layoutHeight : 0;
   if (
-    !Number.isFinite(layoutHeight) ||
-    layoutHeight <= 0 ||
+    validLayoutHeight === 0 ||
     !Number.isFinite(vvHeight) ||
     vvHeight <= 0 ||
     Math.abs((vvScale ?? 1) - 1) > PINCH_ZOOM_EPSILON
   ) {
     return {
       open: false,
+      layoutShrunk: false,
       keyboardHeight: 0,
       vvTop: 0,
-      vvHeight: Number.isFinite(layoutHeight) && layoutHeight > 0 ? layoutHeight : 0,
+      vvHeight: validLayoutHeight,
       bottomInset: 0,
     };
   }
   const safeTop = Math.max(0, Number.isFinite(vvOffsetTop) ? vvOffsetTop : 0);
   const clampedVvHeight = Math.min(layoutHeight, vvHeight);
-  const keyboardHeight = Math.max(0, layoutHeight - clampedVvHeight);
-  if (keyboardHeight < thresholdPx) {
+  const visualOcclusion = Math.max(0, layoutHeight - clampedVvHeight);
+  const rawLayoutShrink =
+    Number.isFinite(baselineHeight) && baselineHeight > layoutHeight
+      ? baselineHeight - layoutHeight
+      : 0;
+  const enterThreshold =
+    Number.isFinite(baselineHeight) && baselineHeight > 0
+      ? Math.min(
+          layoutShrinkThresholdPx,
+          Math.max(thresholdPx, Math.round(baselineHeight * LAYOUT_SHRINK_MIN_RATIO)),
+        )
+      : layoutShrinkThresholdPx;
+  const layoutShrunk = rawLayoutShrink >= (wasLayoutShrunk ? thresholdPx : enterThreshold);
+  const hasVisualShrink = visualOcclusion >= thresholdPx;
+  if (!hasVisualShrink && !layoutShrunk) {
     return {
       open: false,
+      layoutShrunk: false,
       keyboardHeight: 0,
       vvTop: 0,
       vvHeight: layoutHeight,
       bottomInset: 0,
     };
   }
-  const top = Math.min(safeTop, Math.max(0, layoutHeight - clampedVvHeight));
-  const bottomInset = Math.max(0, layoutHeight - (top + clampedVvHeight));
+  const effectiveLayoutShrink = layoutShrunk ? rawLayoutShrink : 0;
+  const keyboardHeight = effectiveLayoutShrink + visualOcclusion;
+  const top = Math.min(safeTop, visualOcclusion);
+  // Only the visual-vs-layout remainder goes into --keyboard-inset so #terminal
+  // does not double-subtract when #app-shell already shrank.
+  const bottomInset = Math.max(0, visualOcclusion - top);
   return {
     open: true,
+    layoutShrunk,
     keyboardHeight,
     vvTop: top,
     vvHeight: clampedVvHeight,
@@ -59,12 +111,8 @@ export function computeKeyboardMetrics({
 }
 
 /**
- * Tracks mobile virtual keyboard geometry using visualViewport (under
- * interactive-widget=resizes-visual) and switches #terminal between:
- *  - "pan": keeps the terminal canvas at full unoccluded height (no SIGWINCH)
- *    while lifting #terminal-chrome above the keyboard and panning the pane.
- *  - "resize": shrinks #terminal to the visual viewport so ResizeObserver
- *    resizes the terminal grid and sends SIGWINCH.
+ * Tracks mobile virtual keyboard occlusion across both visual-viewport shrink
+ * and mobile layout-viewport shrink.
  */
 export class KeyboardViewport {
   constructor(options) {
@@ -75,12 +123,15 @@ export class KeyboardViewport {
     this.inputElement = options.inputElement || null;
     this.root = options.root || document.documentElement;
     this.onOcclusionChange = options.onOcclusionChange || (() => {});
+    this.isMobileViewport = options.isMobileViewport || defaultIsMobileViewport;
     this.mode = normalizeKeyboardViewportMode(options.mode);
     this.simulatedOcclusion = null;
     this.unoccludedLayout = null;
+    this._layoutShrinkActive = false;
     this.open = false;
     this.metrics = {
       open: false,
+      layoutShrunk: false,
       keyboardHeight: 0,
       vvTop: 0,
       vvHeight: 0,
@@ -95,10 +146,33 @@ export class KeyboardViewport {
 
   _installListeners() {
     const signal = this._controller.signal;
+    const syncNow = () => this.sync();
     const schedule = () => this.scheduleSync();
-    window.addEventListener("resize", schedule, { signal });
-    window.visualViewport?.addEventListener("resize", schedule, { signal });
+    // Sync synchronously on resize so --viewport-stage-height locks before
+    // ResizeObserver sees #screen change in the same frame.
+    window.addEventListener("resize", syncNow, { signal });
+    window.visualViewport?.addEventListener("resize", syncNow, { signal });
     window.visualViewport?.addEventListener("scroll", schedule, { signal });
+    document.addEventListener(
+      "fullscreenchange",
+      () => {
+        this.unoccludedLayout = null;
+        this._layoutShrinkActive = false;
+        syncNow();
+      },
+      { signal },
+    );
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.hidden) {
+          this._layoutShrinkActive = false;
+        } else {
+          this.scheduleSync();
+        }
+      },
+      { signal },
+    );
     if (typeof ResizeObserver === "function" && this.shell) {
       this._shellObserver = new ResizeObserver(schedule);
       this._shellObserver.observe(this.shell);
@@ -145,6 +219,18 @@ export class KeyboardViewport {
     };
   }
 
+  _canDetectLayoutShrink(layoutWidth) {
+    if (
+      this.simulatedOcclusion ||
+      !this.unoccludedLayout ||
+      Math.abs(layoutWidth - this.unoccludedLayout.width) >= LAYOUT_MATCH_EPSILON_PX ||
+      !this.isMobileViewport()
+    ) {
+      return false;
+    }
+    return this._layoutShrinkActive || isEditableElement(document.activeElement);
+  }
+
   _measureRaw() {
     const shellRect = this.shell.getBoundingClientRect();
     const layoutWidth = shellRect.width;
@@ -160,20 +246,17 @@ export class KeyboardViewport {
       return { layoutWidth, layoutHeight, metrics };
     }
     const vv = window.visualViewport;
-    const metrics = vv
-      ? computeKeyboardMetrics({
-          layoutHeight,
-          vvHeight: vv.height,
-          vvOffsetTop: vv.offsetTop,
-          vvScale: vv.scale,
-        })
-      : {
-          open: false,
-          keyboardHeight: 0,
-          vvTop: 0,
-          vvHeight: layoutHeight,
-          bottomInset: 0,
-        };
+    const baselineHeight = this._canDetectLayoutShrink(layoutWidth)
+      ? this.unoccludedLayout.height
+      : null;
+    const metrics = computeKeyboardMetrics({
+      layoutHeight,
+      vvHeight: vv ? vv.height : layoutHeight,
+      vvOffsetTop: vv ? vv.offsetTop : 0,
+      vvScale: vv ? vv.scale : 1,
+      baselineHeight,
+      wasLayoutShrunk: this._layoutShrinkActive,
+    });
     return { layoutWidth, layoutHeight, metrics };
   }
 
@@ -219,7 +302,7 @@ export class KeyboardViewport {
   sync() {
     const wasOpen = this.open;
     const { layoutWidth, layoutHeight, metrics } = this._measureRaw();
-    if (!wasOpen && metrics.open) {
+    if (!wasOpen && metrics.open && !metrics.layoutShrunk) {
       const viewportHeight = this.viewportElement.getBoundingClientRect().height;
       const chromeHeight = this.chromeElement.getBoundingClientRect().height;
       if (viewportHeight > 0 && layoutHeight > 0) {
@@ -233,6 +316,7 @@ export class KeyboardViewport {
     }
     this.metrics = metrics;
     this.open = metrics.open;
+    this._layoutShrinkActive = metrics.open && metrics.layoutShrunk;
 
     if (!metrics.open) {
       // Restore full #terminal bounds before clearing stage height so <canvas>
@@ -271,7 +355,9 @@ export class KeyboardViewport {
 
     // Pan mode: lock the terminal stage to the exact unoccluded height BEFORE
     // shrinking #terminal around the keyboard so ResizeObserver never fires.
-    const fullHeight = this._resolveFullViewportHeight(layoutWidth, layoutHeight);
+    const unoccludedHeight =
+      metrics.layoutShrunk && this.unoccludedLayout ? this.unoccludedLayout.height : layoutHeight;
+    const fullHeight = this._resolveFullViewportHeight(layoutWidth, unoccludedHeight);
     const provisionalVisible = Math.max(1, fullHeight - metrics.keyboardHeight);
     this.onOcclusionChange({ visibleHeight: provisionalVisible, fullHeight });
     this._applyRootMetrics(metrics);
@@ -284,7 +370,14 @@ export class KeyboardViewport {
     this._controller.abort();
     this._shellObserver?.disconnect();
     this._shellObserver = null;
-    this._applyRootMetrics({ open: false, vvTop: 0, vvHeight: 0, bottomInset: 0 });
+    this._layoutShrinkActive = false;
+    this._applyRootMetrics({
+      open: false,
+      layoutShrunk: false,
+      vvTop: 0,
+      vvHeight: 0,
+      bottomInset: 0,
+    });
     this.onOcclusionChange(null);
   }
 }

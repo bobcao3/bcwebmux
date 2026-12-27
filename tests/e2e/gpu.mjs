@@ -1141,6 +1141,9 @@ try {
     );
   }
   const mobileRowsBefore = mobileRowsBeforeResponse.result.value;
+  // Blur terminal input so this non-keyboard mobile viewport shrink exercises
+  // terminal resizing rather than PAN-mode virtual keyboard detection.
+  await pageCdp.call("Runtime.evaluate", { expression: "document.activeElement?.blur()" });
   await pageCdp.call("Emulation.setDeviceMetricsOverride", {
     width: viewportWidth,
     height: Math.max(320, viewportHeight - 160),

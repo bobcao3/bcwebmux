@@ -2,16 +2,16 @@
 
 ## Virtual keyboard behavior
 
-Open **Settings → TEXT & INPUT** and choose **Virtual keyboard**:
+Open **Settings**, select **TEXT & INPUT**, and choose **Virtual keyboard**.
 
-- **PAN PANE** (default): keeps the terminal grid at its full unoccluded size
-  (no `SIGWINCH` / PTY resize) while lifting the soft-key and control bar above
-  the virtual keyboard. The terminal pane translates upward just enough to keep
-  the active cursor visible, and the bottom progress bar stays anchored to the
-  visual bottom edge. Swipe vertically or drag the scrollbar to peek at clipped
-  rows; typing or tapping a soft key snaps back to the cursor.
-- **RESIZE**: shrinks the terminal viewport to fit above the virtual keyboard
-  and resizes the PTY (`SIGWINCH`), matching classic mobile terminal behavior.
+- **PAN**, the default mode, keeps the terminal grid at full size and sends no
+  `SIGWINCH` to the PTY. The soft-key and control bar move above the keyboard,
+  and the progress bar stays at the visible bottom edge. The view moves up to
+  keep the cursor in sight. Swipe up or down, or drag the scrollbar, to see
+  lines behind the keyboard. Typing or tapping a soft key returns the view to
+  the cursor.
+- **RESIZE** changes the terminal height to fit above the keyboard and sends
+  `SIGWINCH` to resize the PTY.
 
 ## Paste
 
@@ -91,12 +91,13 @@ an installed app:
 3. Type with a language input method, accents, emoji, dictation, and swipe
    typing. Verify Backspace, Enter, and Ctrl/Alt soft modifiers without
    duplicate input.
-4. Show and dismiss the keyboard, switch to emoji/suggestion bars, rotate the
-   phone, and return after switching apps. Check both **PAN PANE** (default: no
-   TUI reflow / no `SIGWINCH`, cursor stays above soft keys, swipe peeks clipped
-   rows, progress bar stays at the visual bottom edge) and **RESIZE** modes in
-   **Settings → TEXT & INPUT**. Verify terminal controls and paste buttons
-   remain visible.
+4. Show and dismiss the keyboard, switch to emoji and suggestion bars, rotate
+   the phone, and return after switching apps. Open **Settings**, select **TEXT
+   & INPUT**, and test both **PAN** and **RESIZE**. In **PAN**, verify that the
+   terminal sends no `SIGWINCH`, the cursor stays above the soft keys, swiping
+   shows lines behind the keyboard, and the progress bar stays at the visible
+   bottom edge. Verify that the terminal controls and paste button remain
+   visible.
 5. Flick scrollback, interrupt momentum, drag the scrollbar, and try two-finger
    touches. Check safe-area behavior and application mouse-mode scrolling.
 

@@ -220,18 +220,33 @@
   position: absolute;
   left: 0;
   right: 0;
-  z-index: 4;
-  height: 2px;
-  background: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  z-index: 3;
+  height: calc(1.5 * var(--cell-height));
   pointer-events: none;
   content: "";
 }
 
 .wgpu-terminal[data-terminal-role="viewport"][data-pan-clipped-top="true"]::before {
   top: 0;
+  background: linear-gradient(
+    to bottom,
+    var(--color-background) 0%,
+    color-mix(in srgb, var(--color-background) 80%, transparent) 25%,
+    color-mix(in srgb, var(--color-background) 35%, transparent) 55%,
+    color-mix(in srgb, var(--color-background) 10%, transparent) 80%,
+    transparent 100%
+  );
 }
 
 .wgpu-terminal[data-terminal-role="viewport"][data-pan-clipped-bottom="true"]::after {
   bottom: 0;
+  background: linear-gradient(
+    to top,
+    var(--color-background) 0%,
+    color-mix(in srgb, var(--color-background) 80%, transparent) 25%,
+    color-mix(in srgb, var(--color-background) 35%, transparent) 55%,
+    color-mix(in srgb, var(--color-background) 10%, transparent) 80%,
+    transparent 100%
+  );
 }
 

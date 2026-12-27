@@ -232,9 +232,9 @@
       </form>
       <fieldset id="keyboard-viewport-settings">
         <legend>Virtual keyboard</legend>
-        <p>Pan keeps terminal dimensions unchanged (no SIGWINCH) and shifts the pane up so the cursor stays visible; swipe vertically to peek at hidden rows. Resize shrinks terminal rows to fit above the keyboard.</p>
+        <p>Pan keeps the terminal at full size and moves the view to follow the cursor. Swipe up or down to see lines behind the keyboard. Resize changes the terminal height to fit above the keyboard.</p>
         <div class="inline-toggle inline-toggle-2" role="radiogroup" aria-label="Virtual keyboard behavior">
-          <label><input type="radio" name="keyboardViewportMode" value="pan"> PAN PANE</label>
+          <label><input type="radio" name="keyboardViewportMode" value="pan"> PAN</label>
           <label><input type="radio" name="keyboardViewportMode" value="resize"> RESIZE</label>
         </div>
       </fieldset>

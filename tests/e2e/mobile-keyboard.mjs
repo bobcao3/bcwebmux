@@ -390,6 +390,72 @@ async function run(backend) {
       `[${backend}] expected WINCH_IS=0 in PAN mode, got:\n${winchReportPan}`,
     );
 
+    // 5b. Real layout-viewport shrink in PAN mode (matches Firefox Android fullscreen PWA)
+    await evaluate("document.querySelector('#input').focus()");
+    await page.call("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 524,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await until(
+      "window.bcwebmux.state.panActive === true && window.bcwebmux.state.panOffsetPx > 200",
+      "PAN mode did not activate on real layout-viewport shrink",
+    );
+    const realPanState = await evaluate(`(() => {
+      const screen = document.querySelector("#screen");
+      const chrome = document.querySelector("#terminal-chrome");
+      return {
+        cols: window.bcwebmux.state.cols,
+        rows: window.bcwebmux.state.rows,
+        panActive: window.bcwebmux.state.panActive,
+        panOffsetPx: window.bcwebmux.state.panOffsetPx,
+        panMaxPx: window.bcwebmux.state.panMaxPx,
+        canvasHeight: screen.height,
+        chromeBottom: chrome.getBoundingClientRect().bottom,
+      };
+    })()`);
+    assert.equal(realPanState.cols, baseline.cols, "real shrink changed cols in PAN mode");
+    assert.equal(realPanState.rows, baseline.rows, "real shrink changed rows in PAN mode");
+    assert.equal(
+      realPanState.canvasHeight,
+      baseline.canvasHeight,
+      "real shrink resized canvas in PAN mode",
+    );
+    assert.ok(
+      Math.abs(realPanState.chromeBottom - 524) <= 1,
+      `real shrink double-subtracted chrome bottom in PAN mode: ${realPanState.chromeBottom}`,
+    );
+    assert.ok(
+      Math.abs(realPanState.panOffsetPx - realPanState.panMaxPx) <= 1,
+      `real shrink did not pan cursor into view: ${JSON.stringify(realPanState)}`,
+    );
+
+    await page.call("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await until(
+      "window.bcwebmux.state.panActive === false && window.bcwebmux.state.panOffsetPx === 0",
+      "PAN mode did not deactivate when layout viewport restored",
+    );
+    assert.equal(await evaluate("window.bcwebmux.state.rows"), baseline.rows);
+    assert.equal(await evaluate("document.querySelector('#screen').height"), baseline.canvasHeight);
+    await evaluate(
+      `window.bcwebmux.write("printf 'REAL_PAN_WINCH=%s\\\\n' \\"$WINCH_COUNT\\"\\n")`,
+    );
+    await until(
+      "window.bcwebmux.sessionText().includes('REAL_PAN_WINCH=')",
+      "shell did not report REAL_PAN_WINCH",
+    );
+    const realPanWinchReport = await evaluate("window.bcwebmux.sessionText()");
+    assert.ok(
+      realPanWinchReport.includes("REAL_PAN_WINCH=0"),
+      `[${backend}] expected REAL_PAN_WINCH=0 in PAN mode, got:\n${realPanWinchReport}`,
+    );
+
     // 6. Switch to RESIZE mode via Settings -> TEXT & INPUT and verify WINCH occurs
     await evaluate(`(() => {
       document.querySelector("#settings-button").click();
@@ -432,6 +498,101 @@ async function run(backend) {
       `window.bcwebmux.state.rows === ${baseline.rows}`,
       "RESIZE mode did not restore rows after keyboard dismissed",
     );
+
+    // 6b. Real layout-viewport shrink in RESIZE mode
+    await evaluate(`window.bcwebmux.write("WINCH_COUNT=0\\n")`);
+    await evaluate("document.querySelector('#input').focus()");
+    await page.call("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 524,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await until(
+      `window.bcwebmux.state.rows < ${baseline.rows - 5}`,
+      "RESIZE mode did not shrink rows on real layout-viewport shrink",
+    );
+    assert.equal(await evaluate("window.bcwebmux.state.panActive"), false);
+    const realResizeChromeBottom = await evaluate(
+      "document.querySelector('#terminal-chrome').getBoundingClientRect().bottom",
+    );
+    assert.ok(
+      Math.abs(realResizeChromeBottom - 524) <= 1,
+      `real shrink shifted chrome bottom in RESIZE mode: ${realResizeChromeBottom}`,
+    );
+
+    await page.call("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await until(
+      `window.bcwebmux.state.rows === ${baseline.rows}`,
+      "RESIZE mode did not restore rows when layout viewport restored",
+    );
+    await evaluate(
+      `window.bcwebmux.write("printf 'REAL_RESIZE_WINCH=%s\\\\n' \\"$WINCH_COUNT\\"\\n")`,
+    );
+    await until(
+      "window.bcwebmux.sessionText().includes('REAL_RESIZE_WINCH=')",
+      "shell did not report REAL_RESIZE_WINCH",
+    );
+    const realResizeWinchReport = await evaluate("window.bcwebmux.sessionText()");
+    const realResizeMatch = realResizeWinchReport.match(/REAL_RESIZE_WINCH=(\d+)/);
+    assert.ok(
+      realResizeMatch && Number(realResizeMatch[1]) >= 1,
+      `[${backend}] expected REAL_RESIZE_WINCH >= 1 on real shrink, got:\n${realResizeWinchReport}`,
+    );
+
+    // 7. Desktop regression check: vertical window resize still resizes terminal in PAN mode
+    await evaluate(`(() => {
+      document.querySelector("#settings-button").click();
+      document.querySelector("#settings-tab-font").click();
+      const panRadio = document.querySelector('input[name="keyboardViewportMode"][value="pan"]');
+      panRadio.checked = true;
+      panRadio.dispatchEvent(new Event("change", { bubbles: true }));
+      document.querySelector("#settings-close").click();
+    })()`);
+    assert.equal(await evaluate("window.bcwebmux.state.keyboardViewportMode"), "pan");
+    await page.call("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await page.call("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-reduced-motion", value: "reduce" },
+        { name: "hover", value: "hover" },
+        { name: "pointer", value: "fine" },
+      ],
+    });
+    await page.call("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await evaluate("document.querySelector('#input').focus()");
+    await until(
+      "window.bcwebmux.state.softkeysVisible === false && window.bcwebmux.state.panActive === false",
+      "desktop baseline did not settle before vertical resize",
+    );
+    await evaluate(
+      "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+    );
+    const desktopBaselineRows = await evaluate("window.bcwebmux.state.rows");
+    assert.ok(
+      desktopBaselineRows >= baseline.rows,
+      `expected desktop baseline rows >= ${baseline.rows}, got ${desktopBaselineRows}`,
+    );
+    await page.call("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 524,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await until(
+      `window.bcwebmux.state.rows < ${desktopBaselineRows - 5}`,
+      "desktop vertical resize failed to shrink terminal rows in PAN mode",
+    );
+    assert.equal(await evaluate("window.bcwebmux.state.panActive"), false);
 
     console.log(`mobile-keyboard-e2e [${backend}]: ok`);
   } catch (error) {
