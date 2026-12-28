@@ -122,7 +122,7 @@ async function attachAndRead(metadata, cursor = { eventSeq: 0n, offset: 0n }) {
   hello.set(
     createHash("sha256")
       .update(
-        "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-0077d3b49",
+        "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-436040c5d",
       )
       .digest(),
     16,

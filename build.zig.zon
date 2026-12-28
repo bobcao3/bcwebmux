@@ -8,8 +8,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .ghostty = .{
-            .url = "https://github.com/bobcao3/ghostty/archive/0077d3b49333edda1406f1f5942e169a409fd0f1.tar.gz",
-            .hash = "ghostty-1.4.1-dev-5UdBCzlxsAX8A5GUskMvbuVz_AF1WqU_3DVQDbqfBdHM",
+            .url = "https://github.com/bobcao3/ghostty/archive/436040c5d39619e69c5845b2d9d1fc55cda483af.tar.gz",
+            .hash = "ghostty-1.4.1-dev-5UdBC6sLsQV6ZUEsC4gcK4f8PLhwUoAO05rgzh0N4KSO",
         },
         .kb = .{
             .url = "git+https://github.com/JimmyLefevre/kb.git#bb4b226e3343f13e3043f3291193f180d54c5c76",

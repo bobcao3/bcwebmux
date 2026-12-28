@@ -35,6 +35,10 @@ rendering works on WebGPU and WebGL2. This is not full Kitty compatibility.
   image remains undrawn until retransmission because its encoded bytes are not
   in the checkpoint. Capture waits until the parser reaches ground and all image
   uploads finish. Replay resumes with the next PTY output event.
+- The daemon applies the session's grid and cell pixel size to the mirror before
+  the first PTY output and after each successful resize. Ghostty saves both in
+  the checkpoint. A browser can therefore place new images immediately after
+  restore, even if the session has never resized.
 
 Unsupported: animation commands, filesystem/temporary-file/shared-memory
 sources, and the rest of Kitty's full protocol. The worker validates complete
@@ -90,9 +94,9 @@ decoder; the browser still decodes every image the browser draws.
 ## Build dependency
 
 `build.zig.zon` pins the
-[`bobcao3/ghostty` fork](https://github.com/bobcao3/ghostty/commit/0077d3b49333edda1406f1f5942e169a409fd0f1)
-at `0077d3b49`, based on
-[upstream main at `ac799855d`](https://github.com/ghostty-org/ghostty/commit/ac799855da576e1b5eb8c1853085228f5d48c72e).
+[`bobcao3/ghostty` fork](https://github.com/bobcao3/ghostty/commit/436040c5d39619e69c5845b2d9d1fc55cda483af)
+at `436040c5d`, based on
+[upstream main at `dfee099cf`](https://github.com/ghostty-org/ghostty/commit/dfee099cf7a4b4f229bc9ecb1a258bc36c6f2a52).
 Zig verifies the archive hash. The fork carries two changes for the browser.
 
 - Enable Kitty graphics on freestanding targets and exclude OS-backed loaders at
@@ -138,14 +142,16 @@ node tests/e2e/visual.mjs
 
 The HTTPS browser test reads actual pixels for raw and chunked zlib PNG images,
 z layers, RGBA blending, relative and virtual placement, deletion, alternate
-screens and reconnect on both backends. When `viu` is installed, the same test
-exercises its DA1/Kitty probes and a 5.7 MiB raw image on both backends. The
-native continuation test compares operations on restored image IDs and
-subsequent text after checkpoint restore. The desktop/mobile visual suite also
-compares a Kitty RGBA image against committed `kitty-graphics` goldens on both
-backends, using its existing full-viewport capture and diff framework. Browse
-the resulting PNGs in `zig-out/screenshots/index.html`. Browser tests require
-Chromium and OpenSSL for their temporary local certificate.
+screens and reconnect on both backends. It forces a checkpoint in a running
+shell, reloads at the same size, and checks the first new image against GPU
+pixels. When `viu` is installed, the same test exercises its DA1/Kitty probes
+and a 5.7 MiB raw image on both backends. The native continuation test compares
+operations on restored image IDs and subsequent text after checkpoint restore.
+The desktop/mobile visual suite also compares a Kitty RGBA image against
+committed `kitty-graphics` goldens on both backends, using its existing
+full-viewport capture and diff framework. Browse the resulting PNGs in
+`zig-out/screenshots/index.html`. Browser tests require Chromium and OpenSSL for
+their temporary local certificate.
 
 `zig build test` checks protocol replies and image state for bounded uploads,
 rejection recovery, and preservation of ordinary terminal output. The browser

@@ -38,9 +38,9 @@ const execFileAsync = promisify(execFile),
   } = Protocol,
   INITIAL_CREDIT = 33554432,
   ABI_TEXT =
-    "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-0077d3b49",
+    "bcwebmux-graphics-frame-v8-checkpoint-v2-continuation-1m-glyph-cell-partitions-pty-zstd-stream-v2-kitty-worker-normalize-v1-ghostty-436040c5d",
   ABI_DIGEST = new Uint8Array(createHash("sha256").update(ABI_TEXT).digest()),
-  ABI_HEX = "7c788475982bd21a9766a062b67be077d417545bb36d54529e75ce5907652eee",
+  ABI_HEX = "8484b00c1d9e224e72460c7112a0174228a430c61f521ad1d245ab35da231e3d",
   encoder = new TextEncoder(),
   decoder = new TextDecoder(),
   serverPath = resolveServerPath(process.argv[2]);
