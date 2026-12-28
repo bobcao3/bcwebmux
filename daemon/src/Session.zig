@@ -22,6 +22,14 @@ pub const Geometry = struct {
     rows: u16,
     cell_width_px: u16 = 8,
     cell_height_px: u16 = 16,
+
+    fn terminalResize(self: Geometry) ghostty.Terminal.Resize {
+        return .{
+            .cols = self.cols,
+            .rows = self.rows,
+            .cell_size_px = .{ .width = self.cell_width_px, .height = self.cell_height_px },
+        };
+    }
 };
 
 pub const max_attachment_slots = 8;
@@ -316,6 +324,7 @@ pub fn create(
         .max_scrollback_bytes = limits.scrollback_bytes,
     });
     errdefer mirror.deinit(allocator);
+    try mirror.resize(allocator, geometry.terminalResize());
     mirror.setKittyGraphicsSizeLimit(allocator, 16 * 1024 * 1024);
 
     self.* = .{
@@ -574,11 +583,7 @@ fn acceptResizeApplied(self: *Self, payload: []const u8) !void {
 
     try self.ensureJournalCapacity(0);
     const now = nowMs(self.io);
-    try self.mirror_stream.handler.inner.resize(.{
-        .cols = geometry.cols,
-        .rows = geometry.rows,
-        .cell_size_px = .{ .width = geometry.cell_width_px, .height = geometry.cell_height_px },
-    });
+    try self.mirror_stream.handler.inner.resize(geometry.terminalResize());
     self.geometry = geometry;
     try self.journal.appendResize(geometry, self.next_event_seq, self.output_offset, now);
     self.next_event_seq += 1;
