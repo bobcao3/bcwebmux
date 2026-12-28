@@ -165,6 +165,31 @@ try {
   assert.match(resumed.text, new RegExp(`L3PID=${pid}`));
   assert.equal((resumed.text.match(/WHILE-DETACHED/g) || []).length, 1, resumed.text);
 
+  const sessionMetadata = async () => {
+    const response = await fetch(`${base}/api/sessions/${initial.id}`);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const { limits } = await (await fetch(`${base}/api/server`)).json();
+  const beforeCheckpoint = await sessionMetadata();
+  await evaluate(
+    page,
+    `window.bcwebmux.write("head -c ${limits.checkpointOutputBytes} /dev/zero; echo CHECKPOINT-PID=$$\\n")`,
+  );
+  await waitFor(
+    async () => (await sessionMetadata()).checkpointEventSeq > beforeCheckpoint.checkpointEventSeq,
+    10000,
+    "no checkpoint before the first Kitty upload",
+  );
+  await page.call("Page.reload", { ignoreCache: true });
+  await waitBrowser(
+    page,
+    `window.bcwebmux?.connected && window.bcwebmux.sessionText().includes("CHECKPOINT-PID=${pid}")`,
+    10000,
+    "running shell did not resume from the checkpoint",
+  );
+  assert.deepEqual((await sessionMetadata()).geometry, beforeCheckpoint.geometry);
+
   const redImage = Buffer.from([
     255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
   ]).toString("base64");
@@ -178,7 +203,7 @@ try {
     const pixel = [...result.data.slice((y * result.width + x) * 4, (y * result.width + x) * 4 + 4)];
     return pixel[0] > 200 && pixel[1] < 50 && pixel[2] < 50;
   })()`;
-  await waitBrowser(page, redPixel, 8000, "Kitty image was not drawn to GPU pixels");
+  await waitBrowser(page, redPixel, 8000, "Kitty image was not drawn after checkpoint restore");
   const imageScreenshot = (await page.call("Page.captureScreenshot", { format: "png" })).data;
   const deletion = Buffer.from("\x1b_Ga=d,d=I,i=42;\x1b\\").toString("base64");
   await evaluate(
@@ -375,11 +400,6 @@ try {
   }
   const gradientFile = path.join(profile, "gradient.kitty");
   await writeFile(gradientFile, gradientUpload);
-  const sessionMetadata = async () => {
-    const response = await fetch(`${base}/api/sessions/${initial.id}`);
-    assert.equal(response.status, 200);
-    return response.json();
-  };
   const outputOffset = async () => (await sessionMetadata()).outputOffset;
   const offsetBefore = await outputOffset();
   await evaluate(
