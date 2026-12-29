@@ -71,9 +71,13 @@ type Config struct {
 	// TrustedProxies lists proxy IPs or CIDRs whose forwarded client IP headers
 	// (CF-Connecting-IP / X-Forwarded-For) may key authentication rate limiters.
 	TrustedProxies []string
+	// HSTSHosts lists hostnames (or *.domain suffixes, or *) for which HTTPS
+	// responses emit Strict-Transport-Security: max-age=31536000. Empty by
+	// default so shared multi-port hosts are not locked into HSTS.
+	HSTSHosts      []string
 	EmbeddedAssets fs.FS
-	Engine            daemon.Engine
-	Logger            *slog.Logger
+	Engine         daemon.Engine
+	Logger         *slog.Logger
 }
 
 // ParseConfig parses the server's stable command-line interface. It does not
@@ -102,7 +106,7 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 	flags.StringVar(&cfg.MetadataFile, "metadata-file", "", "session metadata state file")
 	flags.DurationVar(&cfg.AuthSessionTTL, "auth-session-ttl", 0, "browser login session lifetime (default 168h)")
 	flags.DurationVar(&cfg.AuthSessionMaxAge, "auth-session-max-age", 0, "absolute browser login lifetime across renewals (default 720h)")
-	var origins, listens, trustedProxies []string
+	var origins, listens, trustedProxies, hstsHosts []string
 	var configPath string
 	flags.StringVar(&configPath, "config", "", "TOML config file")
 	flags.Func("trusted-proxy", "repeatable trusted reverse-proxy IP or CIDR for auth rate limiting", func(v string) error {
@@ -110,6 +114,13 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 			return errors.New("empty trusted-proxy")
 		}
 		trustedProxies = append(trustedProxies, v)
+		return nil
+	})
+	flags.Func("hsts-host", "repeatable hostname, *.domain suffix, or * to enable HSTS for", func(v string) error {
+		if v == "" {
+			return errors.New("empty hsts-host")
+		}
+		hstsHosts = append(hstsHosts, v)
 		return nil
 	})
 	flags.Func("listen", "repeatable bind HOST[:PORT] | IP | CIDR", func(v string) error {
@@ -144,7 +155,7 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 	}
 	var emptyOption string
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name != "listen" && f.Name != "origin" && f.Name != "trusted-proxy" && f.Value.String() == "" {
+		if f.Name != "listen" && f.Name != "origin" && f.Name != "trusted-proxy" && f.Name != "hsts-host" && f.Value.String() == "" {
 			emptyOption = f.Name
 		}
 	})
@@ -206,6 +217,9 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 	}
 	if len(trustedProxies) > 0 {
 		cfg.TrustedProxies = trustedProxies
+	}
+	if len(hstsHosts) > 0 {
+		cfg.HSTSHosts = hstsHosts
 	}
 	if len(origins) > 0 {
 		cfg.Origin = origins[0]
@@ -278,6 +292,9 @@ func parseConfig(args []string, validateListeners bool) (Config, bool, error) {
 		return Config{}, false, err
 	}
 	if _, err := parseTrustedProxies(cfg.TrustedProxies); err != nil {
+		return Config{}, false, err
+	}
+	if _, err := parseHSTSHosts(cfg.HSTSHosts); err != nil {
 		return Config{}, false, err
 	}
 	if cfg.AuthFile == "" {
@@ -516,6 +533,9 @@ func Usage(program string) string {
 		"                               (default: 720h)\n"+
 		"  --trusted-proxy IP|CIDR      proxy address whose forwarded client IP keys\n"+
 		"                               auth rate limiters (repeatable)\n"+
+		"  --hsts-host HOST             hostname, *.domain suffix, or * to send HSTS\n"+
+		"                               for on HTTPS responses (off by default;\n"+
+		"                               repeatable)\n"+
 		"  Session options such as --shell and --max-sessions belong to\n"+
 		"  bcwebmux-sessiond, not the web frontend.\n"+
 		"  --file-service-url URL        local file service for file:// links, with\n"+
@@ -571,6 +591,67 @@ func parseTrustedProxies(specs []string) ([]netip.Prefix, error) {
 		prefixes = append(prefixes, netip.PrefixFrom(unmapped, unmapped.BitLen()))
 	}
 	return prefixes, nil
+}
+
+type hostMatcher struct {
+	all      bool
+	exact    map[string]bool
+	suffixes []string
+}
+
+func parseHSTSHosts(specs []string) (hostMatcher, error) {
+	var matcher hostMatcher
+	for _, spec := range specs {
+		trimmed := strings.TrimSpace(spec)
+		if trimmed == "" {
+			return hostMatcher{}, errors.New("hsts-host must not be empty")
+		}
+		if trimmed == "*" {
+			matcher.all = true
+			continue
+		}
+		if strings.HasPrefix(trimmed, "*.") {
+			suffix := trimmed[2:]
+			if err := ValidateHost(suffix); err != nil || net.ParseIP(suffix) != nil {
+				return hostMatcher{}, fmt.Errorf("invalid hsts-host %q", spec)
+			}
+			matcher.suffixes = append(matcher.suffixes, "."+strings.ToLower(suffix))
+			continue
+		}
+		if err := ValidateHost(trimmed); err != nil {
+			return hostMatcher{}, fmt.Errorf("invalid hsts-host %q: %w", spec, err)
+		}
+		key := strings.ToLower(trimmed)
+		if ip := net.ParseIP(trimmed); ip != nil {
+			key = ip.String()
+		}
+		if matcher.exact == nil {
+			matcher.exact = make(map[string]bool)
+		}
+		matcher.exact[key] = true
+	}
+	return matcher, nil
+}
+
+func (m hostMatcher) matches(host string) bool {
+	if m.all {
+		return true
+	}
+	if host == "" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	}
+	if m.exact[host] {
+		return true
+	}
+	for _, suffix := range m.suffixes {
+		if len(host) > len(suffix) && strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultMetadataFile() string {

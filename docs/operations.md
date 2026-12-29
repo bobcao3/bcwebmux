@@ -102,11 +102,13 @@ tls-cert = "/path/to/fullchain.pem"; tls-key = "/path/to/key.pem"
 `listen` takes `HOST:PORT`, `IP:PORT`, or `CIDR:PORT` sharing one port;
 `origins` are exact scheme/host/port values. The TLS pair comes together and
 origins must then be `https`. `http3 = true` adds HTTP/3 on the same port and
-needs TLS plus UDP access. Report progress with OSC 7501 or OSC 9;4 codes; the
-server keeps reports for reconnecting clients. Kitty images reach browsers
-re-encoded as WebP; the daemon's `--webp-quality` tunes optional transcoding
-while resolution clamping remains active
-([Kitty graphics](kitty-graphics.md#webp-transcoding)).
+needs TLS plus UDP access. HSTS is off by default; `hsts-hosts` (`--hsts-host`)
+opts matching hostnames, `*.domain` suffixes, or `*` into
+`Strict-Transport-Security: max-age=31536000` on HTTPS responses. Report
+progress with OSC 7501 or OSC 9;4 codes; the server keeps reports for
+reconnecting clients. Kitty images reach browsers re-encoded as WebP; the
+daemon's `--webp-quality` tunes optional transcoding while resolution clamping
+remains active ([Kitty graphics](kitty-graphics.md#webp-transcoding)).
 
 ## Access logs
 

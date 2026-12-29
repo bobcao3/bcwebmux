@@ -63,6 +63,7 @@ func loadConfig(cfg *Config, explicit string) error {
 			AuthSessionTTL    *string  `toml:"auth-session-ttl"`
 			AuthSessionMaxAge *string  `toml:"auth-session-max-age"`
 			TrustedProxies    []string `toml:"trusted-proxies"`
+			HSTSHosts         []string `toml:"hsts-hosts"`
 			FileServiceURL    *string  `toml:"file-service-url"`
 			FileServicePrefix *string  `toml:"file-service-prefix"`
 		}
@@ -170,6 +171,9 @@ func loadConfig(cfg *Config, explicit string) error {
 		}
 		if file.TrustedProxies != nil {
 			cfg.TrustedProxies = file.TrustedProxies
+		}
+		if file.HSTSHosts != nil {
+			cfg.HSTSHosts = file.HSTSHosts
 		}
 		if file.FileServiceURL != nil {
 			cfg.FileServiceURL = *file.FileServiceURL

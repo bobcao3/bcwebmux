@@ -75,6 +75,9 @@ func main() {
 	if cfg.FileServiceURL != "" {
 		logger.Info("file service", "url", cfg.FileServiceURL, "prefix", cfg.FileServicePrefix)
 	}
+	if len(cfg.HSTSHosts) > 0 {
+		logger.Info("hsts enabled", "hosts", cfg.HSTSHosts)
+	}
 	for _, warning := range instance.AuthWarnings() {
 		logger.Warn("authentication origin unusable", "detail", warning)
 	}

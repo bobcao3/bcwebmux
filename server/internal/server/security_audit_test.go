@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -440,15 +441,26 @@ func TestAuthStatePermissionsInodeReloadHSTSAndWSCap(t *testing.T) {
 		t.Fatal("authManager failed to reload atomically replaced file with same size and mtime")
 	}
 
-	// 3. HSTS header emitted for https:// configured origin, omitted for http://.
-	httpsSrv := startAuthServerFor(t, "example.test", func(cfg *Config) {
+	// 3. HSTS is opt-in: omitted by default even for https://, emitted only
+	// when opted in for the host, and always omitted for http://.
+	defaultHTTPSSrv := startAuthServerFor(t, "example.test", func(cfg *Config) {
 		cfg.Origin = fmt.Sprintf("https://example.test:%d", cfg.Port)
 	})
-	resp, _ := httpsSrv.do(t, http.MethodGet, "/auth/session", nil, nil)
-	if got := resp.Header.Get("Strict-Transport-Security"); !strings.Contains(got, "max-age=31536000") {
-		t.Fatalf("https origin HSTS = %q, want max-age=31536000", got)
+	resp, _ := defaultHTTPSSrv.do(t, http.MethodGet, "/auth/session", nil, nil)
+	if got := resp.Header.Get("Strict-Transport-Security"); got != "" {
+		t.Fatalf("default https origin unexpectedly sent HSTS = %q", got)
 	}
-	httpSrv := startAuthServer(t, nil)
+	httpsSrv := startAuthServerFor(t, "example.test", func(cfg *Config) {
+		cfg.Origin = fmt.Sprintf("https://example.test:%d", cfg.Port)
+		cfg.HSTSHosts = []string{"example.test"}
+	})
+	resp, _ = httpsSrv.do(t, http.MethodGet, "/auth/session", nil, nil)
+	if got := resp.Header.Get("Strict-Transport-Security"); !strings.Contains(got, "max-age=31536000") {
+		t.Fatalf("opted-in https origin HSTS = %q, want max-age=31536000", got)
+	}
+	httpSrv := startAuthServer(t, func(cfg *Config) {
+		cfg.HSTSHosts = []string{"localhost", "*"}
+	})
 	resp, _ = httpSrv.do(t, http.MethodGet, "/auth/session", nil, nil)
 	if got := resp.Header.Get("Strict-Transport-Security"); got != "" {
 		t.Fatalf("http origin unexpectedly sent HSTS = %q", got)
@@ -500,5 +512,106 @@ func TestAuthStatePermissionsInodeReloadHSTSAndWSCap(t *testing.T) {
 	}
 	if wsResp == nil || wsResp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("saturated websocket status = %v (err=%v), want 503", wsResp, err)
+	}
+}
+
+func TestHSTSHosts(t *testing.T) {
+	srv := startAuthServerFor(t, "public.example", func(cfg *Config) {
+		cfg.Origin = "https://public.example"
+		cfg.Origins = []string{
+			fmt.Sprintf("https://box.tail123.ts.net:%d", cfg.Port),
+			fmt.Sprintf("https://sub.strict.example:%d", cfg.Port),
+			fmt.Sprintf("https://strict.example:%d", cfg.Port),
+			fmt.Sprintf("https://notstrict.example:%d", cfg.Port),
+		}
+		cfg.HSTSHosts = []string{"PUBLIC.EXAMPLE", "*.strict.example"}
+	})
+	getHSTS := func(s *authTestServer, host string) string {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, s.base+"/auth/session", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		resp, err := s.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.Header.Get("Strict-Transport-Security")
+	}
+
+	port := srv.Addr().(*net.TCPAddr).Port
+	cases := []struct {
+		host string
+		want string
+	}{
+		{"public.example", "max-age=31536000"},
+		{"PUBLIC.EXAMPLE", "max-age=31536000"},
+		{fmt.Sprintf("sub.strict.example:%d", port), "max-age=31536000"},
+		{fmt.Sprintf("SUB.STRICT.EXAMPLE:%d", port), "max-age=31536000"},
+		{fmt.Sprintf("strict.example:%d", port), ""},
+		{fmt.Sprintf("notstrict.example:%d", port), ""},
+		{fmt.Sprintf("box.tail123.ts.net:%d", port), ""},
+	}
+	for _, tc := range cases {
+		if got := getHSTS(srv, tc.host); got != tc.want {
+			t.Errorf("host %q HSTS = %q, want %q", tc.host, got, tc.want)
+		}
+	}
+
+	// Wildcard "*" opts in every HTTPS origin while plain HTTP origins still
+	// omit HSTS per RFC 6797.
+	allOn := startAuthServerFor(t, "public.example", func(cfg *Config) {
+		cfg.Origin = "https://public.example"
+		cfg.HSTSHosts = []string{"*"}
+	})
+	if got := getHSTS(allOn, "public.example"); got != "max-age=31536000" {
+		t.Fatalf("wildcard HSTS = %q, want max-age=31536000", got)
+	}
+
+	// Real TLS listener also honors opt-in hsts-hosts (including trailing dots)
+	// and omits HSTS for non-matching hosts.
+	tlsCfg, clientTLS := tlsTestConfig(t)
+	tlsCfg.Origins = []string{"https://public.example", "https://box.tail123.ts.net"}
+	tlsCfg.HSTSHosts = []string{"public.example"}
+	tlsCfg.AuthEnabled = false
+	tlsCfg.EmbeddedAssets = testAssets()
+	tlsCfg.Engine = &fakeEngine{}
+	tlsSrv, err := New(tlsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsErr := make(chan error, 1)
+	go func() { tlsErr <- tlsSrv.Serve() }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = tlsSrv.Shutdown(ctx)
+		<-tlsErr
+	})
+	clientTLS.ServerName = "127.0.0.1"
+	tlsClient := &http.Client{Transport: &http.Transport{TLSClientConfig: clientTLS}, Timeout: 3 * time.Second}
+	for _, tc := range []struct {
+		host string
+		want string
+	}{
+		{"public.example", "max-age=31536000"},
+		{"public.example.:3443", "max-age=31536000"},
+		{"box.tail123.ts.net:3443", ""},
+	} {
+		req, err := http.NewRequest(http.MethodGet, "https://"+tlsSrv.Addr().String()+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = tc.host
+		resp, err := tlsClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if got := resp.Header.Get("Strict-Transport-Security"); got != tc.want {
+			t.Errorf("TLS host %q HSTS = %q, want %q", tc.host, got, tc.want)
+		}
 	}
 }

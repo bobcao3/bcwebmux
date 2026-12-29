@@ -147,3 +147,30 @@ func TestSessionSocketConfigPrecedence(t *testing.T) {
 		t.Fatal("empty socket path accepted")
 	}
 }
+
+func TestHSTSHostsConfig(t *testing.T) {
+	home, _ := configHome(t)
+	file := filepath.Join(home, "config.toml")
+	putConfig(t, file, "listen = ['127.0.0.1:8080']\nhsts-hosts = ['bcwebmux.example', '*.strict.example']\n")
+	parsed, _, err := ParseConfig([]string{"--config", file})
+	if err != nil || !reflect.DeepEqual(parsed.HSTSHosts, []string{"bcwebmux.example", "*.strict.example"}) {
+		t.Fatalf("config: %+v, %v", parsed.HSTSHosts, err)
+	}
+	parsed, _, err = ParseConfig([]string{"--config", file, "--hsts-host", "*.example.com", "--hsts-host", "term.example"})
+	if err != nil || !reflect.DeepEqual(parsed.HSTSHosts, []string{"*.example.com", "term.example"}) {
+		t.Fatalf("CLI override: %+v, %v", parsed.HSTSHosts, err)
+	}
+	for _, bad := range []string{
+		"listen = ['127.0.0.1:8080']\nhsts-hosts = ['']\n",
+		"listen = ['127.0.0.1:8080']\nhsts-hosts = ['box.example:3443']\n",
+		"listen = ['127.0.0.1:8080']\nhsts-hosts = ['https://box.example']\n",
+		"listen = ['127.0.0.1:8080']\nhsts-hosts = ['*.']\n",
+		"listen = ['127.0.0.1:8080']\nhsts-hosts = ['*example.com']\n",
+		"listen = ['127.0.0.1:8080']\nhsts-hosts = ['*.127.0.0.1']\n",
+	} {
+		putConfig(t, file, bad)
+		if _, _, err := ParseConfig([]string{"--config", file}); err == nil {
+			t.Errorf("accepted invalid hsts-hosts config: %q", bad)
+		}
+	}
+}
